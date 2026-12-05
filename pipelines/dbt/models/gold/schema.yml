@@ -1,0 +1,90 @@
+version: 2
+
+models:
+  - name: dim_account
+    description: Current account record. Credit limit is denominated in VND.
+    columns:
+      - name: account_id
+        data_tests: [unique, not_null]
+      - name: customer_id
+        data_tests: [not_null]
+  - name: fact_dispute
+    description: One dispute report per dispute_id.
+    columns:
+      - name: dispute_id
+        data_tests: [unique, not_null]
+      - name: transaction_id
+        data_tests: [not_null]
+  - name: fact_authorization
+    description: One authorization request per auth_id. Retains source coordinates of the first message.
+    columns:
+      - name: auth_id
+        data_tests: [unique, not_null]
+      - name: business_date
+        data_tests: [not_null]
+      - name: channel
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [pos, atm, ecom]
+  - name: agg_card_activity_day
+    description: Daily settlement count and VND amount for each card.
+  - name: agg_merchant_trade_day
+    description: Daily settlement count and VND amount for each merchant.
+  - name: bridge_authorization_transaction
+    description: Verified demo settlement and authorization link derived from the generator source convention.
+    columns:
+      - name: transaction_id
+        data_tests: [unique, not_null]
+      - name: auth_id
+        data_tests: [not_null]
+  - name: dim_customer
+    description: >
+      SCD2 customer dimension. Point-in-time join: valid_from_ts <= txn_ts < valid_to_ts.
+    columns:
+      - name: customer_sk
+        description: Surrogate key of one version.
+        data_tests: [unique, not_null]
+      - name: customer_id
+        data_tests: [not_null]
+      - name: customer_unit
+        description: Home unit (34 units) of this version.
+        data_tests: [not_null]
+      - name: valid_from_ts
+        data_tests: [not_null]
+
+  - name: dim_card
+    columns:
+      - name: card_id
+        data_tests: [unique, not_null]
+      - name: customer_id
+        data_tests: [not_null]
+
+  - name: dim_merchant
+    columns:
+      - name: merchant_id
+        data_tests: [unique, not_null]
+
+  - name: dim_date
+    columns:
+      - name: date_key
+        data_tests: [unique, not_null]
+
+  - name: fact_transaction
+    description: One settled transaction. Join dim_customer on customer_sk (already point in time).
+    columns:
+      - name: transaction_id
+        data_tests: [unique, not_null]
+      - name: customer_sk
+        data_tests:
+          - not_null
+          - relationships: {arguments: {to: ref('dim_customer'), field: customer_sk}}
+      - name: card_id
+        data_tests:
+          - relationships: {arguments: {to: ref('dim_card'), field: card_id}}
+      - name: merchant_id
+        data_tests:
+          - relationships: {arguments: {to: ref('dim_merchant'), field: merchant_id}}
+      - name: date_key
+        data_tests:
+          - relationships: {arguments: {to: ref('dim_date'), field: date_key}}

@@ -1,0 +1,199 @@
+services:
+  ml-standalone:
+    build: ./ml-standalone
+    image: fraud/ml-standalone:1
+    profiles: [ml-local]
+    environment:
+      ML_DB_PASSWORD: ${ML_DB_PASSWORD}
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      GIT_PYTHON_REFRESH: quiet
+      MPLCONFIGDIR: /tmp/matplotlib
+      HOME: /tmp
+    volumes:
+      - ../ml:/opt/ml:ro
+    mem_limit: 5g
+  control-db:
+    image: postgres:16-alpine
+    profiles: [control, metrics]
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_slot_wal_keep_size=1024MB"]
+    environment:
+      POSTGRES_DB: financial_control
+      POSTGRES_USER: financial_control
+      POSTGRES_PASSWORD: ${CONTROL_DB_PASSWORD:-}
+    volumes:
+      - control_data:/var/lib/postgresql/data
+      - ../platform_control/schema/001_control.sql:/docker-entrypoint-initdb.d/001_control.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "financial_control", "-d", "financial_control"]
+      interval: 5s
+      retries: 10
+  control-api:
+    build:
+      context: ../platform_control
+      dockerfile: api/Dockerfile
+      additional_contexts:
+        flink_rules: ../pipelines/flink
+    profiles: [control]
+    depends_on:
+      control-db: {condition: service_healthy}
+    environment:
+      CONTROL_DSN: postgresql://financial_control:${CONTROL_DB_PASSWORD:-}@control-db:5432/financial_control
+      CONTROL_PUBLISHER_PASSWORD: ${CONTROL_PUBLISHER_PASSWORD:-}
+      FBI_SRC_RISK_CASE_PASSWORD: ${FBI_SRC_RISK_CASE_PASSWORD:-}
+      DORIS_READER_PASSWORD: ${DORIS_READER_PASSWORD:-}
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD}
+      PLATFORM_OPERATOR_TOKEN: ${PLATFORM_OPERATOR_TOKEN:-}
+      PLATFORM_READER_TOKEN: ${PLATFORM_READER_TOKEN:-}
+      FLINK_RESTORE_TOKEN: ${FLINK_RESTORE_TOKEN:-}
+    ports:
+      - "127.0.0.1:18001:8000"
+  flink-restore:
+    image: fraud/flink:2.2.1
+    profiles: [control]
+    entrypoint: ["/opt/venv/bin/python", "/restore/restore_runner.py"]
+    environment:
+      FLINK_RESTORE_TOKEN: ${FLINK_RESTORE_TOKEN:-}
+      PLATFORM_READER_TOKEN: ${PLATFORM_READER_TOKEN:-}
+      RISK_POLICY_FROM_CONTROL: ${RISK_POLICY_FROM_CONTROL:-false}
+    volumes:
+      - ./flink/restore_runner.py:/restore/restore_runner.py:ro
+      - ../pipelines/flink:/opt/flink/jobs:ro
+      - ../generator/ref:/opt/flink/ref:ro
+  metric-registry-init:
+    build: ../services/metric_api
+    image: fraud-metric-api:latest
+    profiles: [metrics]
+    depends_on:
+      control-db: {condition: service_healthy}
+    entrypoint: ["python", "registry.py", "initialize"]
+    environment:
+      METRIC_REGISTRY_ADMIN_DSN: postgresql://financial_control:${CONTROL_DB_PASSWORD:-}@control-db:5432/financial_control
+      METRIC_REGISTRY_READER_PASSWORD: ${METRIC_REGISTRY_READER_PASSWORD:-}
+  metric-api:
+    build: ../services/metric_api
+    image: fraud-metric-api:latest
+    profiles: [metrics]
+    depends_on:
+      seaweedfs: {condition: service_started}
+      trino: {condition: service_healthy}
+      doris: {condition: service_healthy}
+      metric-registry-init: {condition: service_completed_successfully}
+    environment:
+      CARD_METRIC_TOKEN: ${CARD_METRIC_TOKEN:-}
+      LOAN_METRIC_TOKEN: ${LOAN_METRIC_TOKEN:-}
+      DORIS_READER_PASSWORD: ${DORIS_READER_PASSWORD:-}
+      LOAN_READ_DSN: ${LOAN_READ_DSN:-}
+      LOAN_TENANT_ID: ${LOAN_TENANT_ID:-}
+      LOAN_SOURCE_ID: ${LOAN_SOURCE_ID:-}
+      METRIC_REGISTRY_DSN: postgresql://financial_metric_reader:${METRIC_REGISTRY_READER_PASSWORD:-}@control-db:5432/financial_control
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+    ports:
+      - "127.0.0.1:18000:8000"
+  doris:
+    image: apache/doris:all-in-one-4.1.3
+    profiles: [doris]
+    mem_limit: ${DORIS_CONTAINER_MEMORY:-3g}
+    environment:
+      FE_HEAP: ${DORIS_FE_HEAP:-1024m}
+      BE_HEAP: ${DORIS_BE_HEAP:-512m}
+      BE_CONFIG_EXTRA: "mem_limit = ${DORIS_BE_MEMORY_LIMIT:-1500M}"
+    ports:
+      - "127.0.0.1:18030:8030"
+      - "127.0.0.1:19030:9030"
+    volumes:
+      - doris_meta:/opt/apache-doris/fe/doris-meta
+      - doris_storage:/opt/apache-doris/be/storage
+
+  card-connect:
+    image: quay.io/debezium/connect:3.4
+    profiles: [cdc]
+    restart: unless-stopped
+    depends_on:
+      kafka: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+    environment:
+      BOOTSTRAP_SERVERS: kafka:19092
+      GROUP_ID: card-connect
+      CONFIG_STORAGE_TOPIC: card.connect.configs
+      OFFSET_STORAGE_TOPIC: card.connect.offsets
+      STATUS_STORAGE_TOPIC: card.connect.status
+      CONFIG_STORAGE_REPLICATION_FACTOR: "1"
+      OFFSET_STORAGE_REPLICATION_FACTOR: "1"
+      STATUS_STORAGE_REPLICATION_FACTOR: "1"
+      CONNECT_CONFIG_PROVIDERS: env
+      CONNECT_CONFIG_PROVIDERS_ENV_CLASS: org.apache.kafka.common.config.provider.EnvVarConfigProvider
+      CONNECT_CONFIG_PROVIDERS_ENV_PARAM_ALLOWLIST_PATTERN: FBI_SRC_(CARD|RISK_CASE)_PASSWORD
+      FBI_SRC_CARD_PASSWORD: ${FBI_SRC_CARD_PASSWORD:-}
+      FBI_SRC_RISK_CASE_PASSWORD: ${FBI_SRC_RISK_CASE_PASSWORD:-}
+      KAFKA_HEAP_OPTS: "-Xms128m -Xmx768m"
+    ports:
+      - "127.0.0.1:18084:8083"
+
+  platform-exporter:
+    build: ./monitoring
+    profiles: [monitor]
+    environment:
+      MONITOR_SOURCE_DSN: postgresql://card_replication:${FBI_SRC_CARD_PASSWORD:-}@postgres:5432/core_banking
+      MONITOR_EXPECTED_SLOT: ${MONITOR_EXPECTED_SLOT:-fbi_card_g0}
+      DORIS_ADMIN_PASSWORD: ${DORIS_ADMIN_PASSWORD:-}
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD}
+      CARD_METRIC_TOKEN: ${CARD_METRIC_TOKEN:-}
+  platform-prometheus:
+    image: prom/prometheus:${FINANCIAL_PROMETHEUS_VERSION:-v3.5.0}
+    profiles: [monitor]
+    depends_on: [platform-exporter]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/financial-alerts.yml:/etc/prometheus/financial-alerts.yml:ro
+      - financial_monitor_data:/prometheus
+    ports:
+      - "127.0.0.1:19090:9090"
+
+  platform-grafana:
+    image: grafana/grafana:${FINANCIAL_GRAFANA_VERSION:-12.3.0}
+    profiles: [monitor]
+    depends_on: [platform-prometheus]
+    restart: unless-stopped
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_USERS_DEFAULT_THEME: dark
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/operations.json
+      DORIS_READER_PASSWORD: ${DORIS_READER_PASSWORD:-}
+    ports:
+      - "127.0.0.1:13000:3000"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+
+  spark-master:
+    volumes:
+      - ../contracts:/opt/financial-contracts:ro
+
+  flink-jobmanager:
+    environment:
+      PLATFORM_READER_TOKEN: ${PLATFORM_READER_TOKEN:-}
+      RISK_POLICY_FROM_CONTROL: ${RISK_POLICY_FROM_CONTROL:-false}
+
+  airflow-scheduler:
+    environment:
+      CONTROL_PUBLICATION_ENABLED: ${CONTROL_PUBLICATION_ENABLED:-false}
+      CONTROL_PUBLISH_DSN: postgresql://financial_publisher:${CONTROL_PUBLISHER_PASSWORD:-}@control-db:5432/financial_control
+      CARD_METRIC_TOKEN: ${CARD_METRIC_TOKEN:-}
+      LOAN_METRIC_TOKEN: ${LOAN_METRIC_TOKEN:-}
+      PLATFORM_OPERATOR_TOKEN: ${PLATFORM_OPERATOR_TOKEN:-}
+      DORIS_ADMIN_PASSWORD: ${DORIS_ADMIN_PASSWORD:-}
+      DORIS_READER_PASSWORD: ${DORIS_READER_PASSWORD:-}
+    volumes:
+      - ../contracts:/opt/financial-contracts:ro
+
+volumes:
+  control_data:
+  doris_meta:
+  doris_storage:
+  financial_monitor_data:

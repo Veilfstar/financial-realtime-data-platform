@@ -1,0 +1,44 @@
+rule_files: [financial-alerts.yml]
+evaluation_interval: 30s
+tests:
+  - name: consumer remains behind
+    interval: 30s
+    input_series:
+      - series: 'financial_kafka_consumer_lag{group="replay",topic="auth",partition="0"}'
+        values: '3000+0x8'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: FinancialKafkaLag
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: FinancialKafkaLag
+        exp_alerts:
+          - exp_labels: {group: replay, topic: auth}
+  - name: data validation failure persists
+    interval: 30s
+    input_series:
+      - series: 'financial_quality_pass_rate{suite="dp1"}'
+        values: '0.95+0x8'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: FinancialQualityFailure
+        exp_alerts:
+          - exp_labels: {suite: dp1}
+  - name: optional scoring fallback and drift stay high
+    interval: 30s
+    input_series:
+      - series: 'fraud_decisions_total{fallback="true",decision="step_up"}'
+        values: '0+3x20'
+      - series: 'fraud_decisions_total{fallback="false",decision="approve"}'
+        values: '0+7x20'
+      - series: 'drift_psi{input="score"}'
+        values: '0.4+0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FinancialOptionalScoringFallback
+        exp_alerts:
+          - exp_labels: {}
+      - eval_time: 10m
+        alertname: FinancialOptionalModelDrift
+        exp_alerts:
+          - exp_labels: {input: score}

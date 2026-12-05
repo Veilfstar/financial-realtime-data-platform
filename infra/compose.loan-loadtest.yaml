@@ -1,0 +1,16 @@
+# Use with extensions/loan-analytics/compose.yaml under a separate Compose project.
+# The load generator writes only to this warehouse and broker.
+services:
+  warehouse:
+    container_name: financial-loan-loadtest-warehouse
+    ports: !override
+      - "127.0.0.1:15435:5432"
+  kafka:
+    ports: !reset []
+
+networks:
+  default:
+    name: financial-loan-loadtest_default
+  fineract_network:
+    external: false
+    name: financial-loan-loadtest_aux

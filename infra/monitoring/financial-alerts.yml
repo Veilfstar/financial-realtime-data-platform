@@ -1,0 +1,48 @@
+groups:
+  - name: financial-platform
+    rules:
+      - alert: FinancialCollectorUnavailable
+        expr: financial_collector_success == 0 or up{job=~"native|metric-api"} == 0
+        for: 2m
+      - alert: FinancialKafkaLag
+        expr: sum by (group, topic) (financial_kafka_consumer_lag) > 2000
+        for: 2m
+      - alert: FinancialFlinkCheckpointFailures
+        expr: increase(financial_flink_checkpoint{kind="failed"}[10m]) >= 3
+        for: 1m
+      - alert: FinancialFlinkCheckpointSlow
+        expr: financial_flink_checkpoint{kind="duration_ms"} > 30000
+        for: 2m
+      - alert: FinancialFlinkBackpressure
+        expr: financial_flink_backpressure > 0.8
+        for: 3m
+      - alert: FinancialDorisLoadUnavailable
+        expr: financial_doris_load_running == 0 or increase(financial_doris_load_error_rows[10m]) > 0
+        for: 2m
+      - alert: FinancialSourceWalRetained
+        expr: |
+          financial_pg_retained_wal_bytes > 1073741824
+          or (financial_pg_slot_active == 0 and on(slot) financial_pg_slot_expected == 1)
+          or (financial_pg_slot_expected == 1 unless on(slot) financial_pg_slot_active)
+        for: 2m
+      - alert: FinancialAirflowLatestRunFailed
+        expr: financial_airflow_latest_failed == 1
+        for: 2m
+      - alert: FinancialDataFreshness
+        expr: financial_airflow_time_since_success_seconds{dag=~"dp2_silver_to_gold|loan_ingestion"} > 172800
+        for: 5m
+      - alert: FinancialQualityFailure
+        expr: financial_quality_pass_rate < 1
+        for: 2m
+      - alert: FinancialMetricRequestLatency
+        expr: histogram_quantile(0.95, sum by (le) (rate(financial_metric_http_seconds_bucket{status="200"}[5m]))) > 3
+        for: 3m
+      - alert: FinancialOptionalScoringFallback
+        expr: |
+          sum(increase(fraud_decisions_total{fallback="true"}[5m]))
+          / clamp_min(sum(increase(fraud_decisions_total[5m])), 1) > 0.1
+          and sum(increase(fraud_decisions_total[5m])) >= 20
+        for: 5m
+      - alert: FinancialOptionalModelDrift
+        expr: drift_psi > 0.25
+        for: 5m

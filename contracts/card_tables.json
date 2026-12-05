@@ -1,0 +1,212 @@
+{
+  "contract_version": 1,
+  "topic_prefix": "card.cdc",
+  "source_schema": "public",
+  "tables": [
+    {
+      "table_name": "customers",
+      "raw_table": "raw_customers_cdc",
+      "primary_key": [
+        "customer_id",
+        "updated_ts"
+      ],
+      "kafka_partitions": 6,
+      "columns": [
+        {
+          "name": "customer_id",
+          "type": "text",
+          "nullable": false
+        },
+        {
+          "name": "full_name",
+          "type": "text",
+          "nullable": true,
+          "pii": true
+        },
+        {
+          "name": "dob",
+          "type": "date",
+          "nullable": true,
+          "pii": true
+        },
+        {
+          "name": "city",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "income_band",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "risk_tier",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "kyc_level",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "updated_ts",
+          "type": "timestamp",
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "table_name": "accounts",
+      "raw_table": "raw_accounts_cdc",
+      "primary_key": "account_id",
+      "kafka_partitions": 6,
+      "columns": [
+        {
+          "name": "account_id",
+          "type": "text",
+          "nullable": false
+        },
+        {
+          "name": "customer_id",
+          "type": "text",
+          "nullable": false
+        },
+        {
+          "name": "account_type",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "open_ts",
+          "type": "timestamp",
+          "nullable": true
+        },
+        {
+          "name": "status",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "credit_limit",
+          "type": "bigint",
+          "nullable": true
+        }
+      ]
+    },
+    {
+      "table_name": "cards",
+      "raw_table": "raw_cards_cdc",
+      "primary_key": "card_id",
+      "kafka_partitions": 6,
+      "columns": [
+        {
+          "name": "card_id",
+          "type": "text",
+          "nullable": false
+        },
+        {
+          "name": "account_id",
+          "type": "text",
+          "nullable": false
+        },
+        {
+          "name": "card_type",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "network",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "issue_ts",
+          "type": "timestamp",
+          "nullable": true
+        },
+        {
+          "name": "status",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "expiry_month",
+          "type": "text",
+          "nullable": true
+        }
+      ]
+    },
+    {
+      "table_name": "merchants",
+      "raw_table": "raw_merchants_cdc",
+      "primary_key": "merchant_id",
+      "kafka_partitions": 6,
+      "columns": [
+        {
+          "name": "merchant_id",
+          "type": "text",
+          "nullable": false
+        },
+        {
+          "name": "merchant_name",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "mcc",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "is_online",
+          "type": "boolean",
+          "nullable": true
+        },
+        {
+          "name": "city",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "country",
+          "type": "text",
+          "nullable": true
+        }
+      ]
+    },
+    {
+      "table_name": "disputes",
+      "raw_table": "raw_disputes_cdc",
+      "primary_key": "dispute_id",
+      "kafka_partitions": 6,
+      "columns": [
+        {
+          "name": "dispute_id",
+          "type": "text",
+          "nullable": false
+        },
+        {
+          "name": "transaction_id",
+          "type": "text",
+          "nullable": false
+        },
+        {
+          "name": "reported_ts",
+          "type": "timestamp",
+          "nullable": true
+        },
+        {
+          "name": "reason_code",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "is_confirmed_fraud",
+          "type": "boolean",
+          "nullable": true
+        }
+      ]
+    }
+  ]
+}

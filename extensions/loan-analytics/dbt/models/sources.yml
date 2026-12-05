@@ -1,0 +1,136 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+version: 2
+
+sources:
+  - name: raw
+    schema: raw
+    description: >
+      Source-qualified current-state copies of Fineract tables, written by
+      either ingestion engine (Python extractor or Kafka/Debezium CDC sink)
+      through meta.apply_staged_batch().  Primary key is
+      (source_id, tenant_id, <pk>); deletes are soft (_is_deleted) so the
+      CDC ordering guard can reject late events.  Generated from
+      contracts/fineract_tables.json.
+    loaded_at_field: _ingested_at
+    freshness:
+      warn_after: {count: 24, period: hour}
+      error_after: {count: 72, period: hour}
+
+    tables:
+      - name: raw_m_office
+        description: >
+          Organisational chart of branches and sub-offices.  Each row
+          represents one office node; parent_id links to the parent office
+          enabling hierarchy traversal.
+
+      - name: raw_m_currency
+        description: >
+          Reference table of currencies configured in Fineract including
+          display symbols, decimal places, and internationalisation codes.
+
+      - name: raw_m_client
+        description: >
+          Individual or legal-entity clients registered in Fineract.
+          Contains demographic attributes (gender, date_of_birth) and
+          lifecycle status.  PII fields must not be propagated past staging.
+
+      - name: raw_m_product_loan
+        description: >
+          Loan product templates that define default interest rates,
+          repayment schedules, and NPA overdue-day thresholds applied
+          when a loan is originated.
+
+      - name: raw_m_loan
+        description: >
+          Core loan ledger â€” one row per loan account.  Carries lifecycle
+          status (loan_status_id), disbursement details, and all
+          pre-computed derived balance columns updated by Fineract batch
+          jobs.
+
+      - name: raw_m_loan_transaction
+        description: >
+          Individual monetary events against a loan account such as
+          disbursements, repayments, write-offs, and waived charges.
+          Reversed transactions are flagged with is_reversed = true and
+          must be excluded from analytical aggregations.
+
+      - name: raw_m_loan_repayment_schedule
+        description: >
+          Contractual repayment schedule for each loan â€” one row per
+          installment.  Stores the principal, interest, fee, and penalty
+          amounts due on each duedate alongside the corresponding
+          completed_derived, waived, and paid_in_advance / paid_late
+          amounts updated by Fineract batch jobs as payments are
+          processed.  Used to compute collection efficiency ratios and
+          on-time / early / late payment behaviour metrics.
+
+      - name: raw_m_delinquency_range
+        description: >
+          Configurable delinquency age bands (e.g. 1â€“29 days, 30â€“59 days)
+          that classify overdue loans.  min_age_days and max_age_days define
+          the inclusive day range for the band.
+
+      - name: raw_m_delinquency_bucket
+        description: >
+          Named delinquency buckets that group one or more delinquency ranges
+          into a single reportable category (e.g. "PAR 30", "PAR 90+").
+
+      - name: raw_m_delinquency_bucket_mappings
+        description: >
+          Many-to-one mapping between delinquency_range records and their
+          parent delinquency_bucket.  Enables bucket-level PAR reporting.
+
+      - name: raw_m_loan_delinquency_tag_history
+        description: >
+          Audit trail of delinquency range tags applied to and lifted from
+          individual loan accounts.  addedon_date marks when the tag was
+          applied; liftedon_date marks when it was removed (NULL = still
+          active).
+
+      - name: raw_batch_job_execution
+        description: >
+          Spring Batch job execution log produced by Fineract's scheduled
+          batch processor.  Used to monitor pipeline health and detect
+          missed or failed batch runs.
+
+      - name: raw_batch_job_instance
+        description: >
+          Spring Batch job instances; supplies job_name for executions
+          (CDC captures base tables, so the join happens in staging).
+
+  - name: meta
+    schema: meta
+    description: Ingestion platform state (change log, cursors) used for incremental builds.
+    tables:
+      - name: entity_change_log
+        description: Business entities touched by each applied batch (loan, client, global, source).
+      - name: source_registry
+        description: Registered source databases and their lifecycle state.
+      - name: dbt_mart_cursor
+        description: >
+          One row per presentation mart: the last fact-build run whose dirty partitions that mart has
+          fully recomputed. Each mart advances only from its own successful build.
+      - name: dbt_mart_dirty
+        description: >
+          (source, office, product) partitions the fact build touched, with the earliest affected date,
+          written by the fact before it replaces rows so a partition that a loan left is recomputed too.
+      - name: dbt_change_cursor
+        description: >
+          Transaction-id watermark (last_txid) fully processed by a successful run of every
+          consumer model; change-log rows are read by transaction id, never by sequence order.

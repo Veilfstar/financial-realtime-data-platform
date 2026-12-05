@@ -1,0 +1,131 @@
+// CD of the data agents (card-data-agent, risk-agent): their system prompts come from Langfuse (label production),
+// then helm deploys release card-support-data-agents and an A2A smoke test goes through the gateway the way the
+// coordinator calls them, then an eval gate (a Langfuse experiment on the eval dataset; rollback below the threshold).
+// Runs after the MCP server pipeline, when agents/ changed, by hand, or (checked every 15 min) when a new prompt
+// version was promoted to production in Langfuse. Then the coordinator pipeline runs.
+pipeline {
+  agent any
+  options {
+    timestamps()
+    disableConcurrentBuilds()
+    timeout(time: 30, unit: 'MINUTES')
+    buildDiscarder(logRotator(numToKeepStr: '20'))
+  }
+  triggers { cron('H/15 * * * *') }
+  environment {
+    RELEASE = 'card-support-data-agents'
+    AGENTS = 'card-data-agent risk-agent'
+    // share of the eval questions (agents/eval/dataset.jsonl, 20) the risk agent must get right, averaged over 2 runs
+    EVAL_MIN_ACCURACY = '0.6'
+  }
+  stages {
+    stage('Prompts from Langfuse') {
+      steps {
+        withCredentials([string(credentialsId: 'langfuse-public-key', variable: 'LANGFUSE_PUBLIC_KEY'),
+                         string(credentialsId: 'langfuse-secret-key', variable: 'LANGFUSE_SECRET_KEY'),
+                         file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
+          script {
+            env.PROMPT_FLAGS = sh(script: 'sh agents/fetch_prompts.sh $AGENTS', returnStdout: true).trim()
+            def deployed = sh(script: '''for a in $AGENTS; do
+                v=$(kubectl -n kagent get agent $a -o jsonpath='{.metadata.annotations.card-support/prompt}' 2>/dev/null | sed 's/.* v//')
+                printf ' --set promptVersions.%s=%s' "$a" "$v"; done''', returnStdout: true).trim()
+            env.DEPLOY = (deployed != env.PROMPT_FLAGS) ? 'true' : 'false'   // a new production prompt
+            echo "deployed: ${deployed} | production: ${env.PROMPT_FLAGS} | new prompt: ${env.DEPLOY}"
+          }
+        }
+      }
+    }
+    stage('Changed?') {
+      // deploy on a new production prompt (above), a change under agents/, or a manual / upstream trigger (the build
+      // step records BuildUpstreamCause, not UpstreamCause); a poll or timer run with nothing new does nothing
+      when { anyOf { changeset 'agents/**'; triggeredBy 'UserIdCause'; triggeredBy 'UpstreamCause'; triggeredBy 'BuildUpstreamCause' } }
+      steps { script { env.DEPLOY = 'true' } }
+    }
+    stage('Validate') {
+      when { environment name: 'DEPLOY', value: 'true' }
+      steps {
+        withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
+          // an abort that cut a helm upgrade or rollback off leaves the release pending-*, and every upgrade fails
+          // ("another operation is in progress"); helm rollback still works then and puts back the last revision
+          sh 'case "$(helm status $RELEASE -n kagent -o json 2>/dev/null | jq -r .info.status)" in pending-*) helm rollback $RELEASE -n kagent --wait --timeout 5m;; esac'
+          sh 'helm lint agents/chart -f agents/chart/values-data-agents.yaml'
+          // Helm's own server-side dry run: its three-way merge also drops fields an older release set (a kubectl apply
+          // dry run kept systemMessageFrom next to the new inline systemMessage, which kagent rejects)
+          sh 'helm upgrade --install $RELEASE agents/chart -n kagent -f agents/chart/values-data-agents.yaml $PROMPT_FLAGS --dry-run=server >/dev/null'
+        }
+      }
+    }
+    stage('Deploy') {
+      when { environment name: 'DEPLOY', value: 'true' }
+      steps {
+        withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
+          sh 'helm upgrade --install $RELEASE agents/chart -n kagent -f agents/chart/values-data-agents.yaml $PROMPT_FLAGS --atomic --timeout 5m'
+          script { env.DEPLOYED = 'true' }   // from here on a failure rolls the release back (post)
+          sh 'sh agents/wait_ready.sh $AGENTS'
+        }
+      }
+    }
+    stage('Smoke test (A2A through the gateway)') {
+      when { environment name: 'DEPLOY', value: 'true' }
+      steps {
+        withCredentials([string(credentialsId: 'a2a-key-coordinator', variable: 'A2A_KEY'),
+                         file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
+          sh '''
+            gw="http://fraud-control-plane:$(kubectl -n agentgateway-system get svc agentgateway-proxy -o jsonpath='{.spec.ports[0].nodePort}')"
+            ask() {   # agent, question, pattern (grep -E) the answer must match
+              body=$(jq -n --arg q "$2" '{jsonrpc: "2.0", id: 1, method: "message/send",
+                params: {message: {role: "user", messageId: (now | tostring), parts: [{kind: "text", text: $q}]}}}')
+              out=$(printf 'header = "Authorization: Bearer %s"\n' "$A2A_KEY" | curl -fsS -K - --max-time 240 \
+                -H "x-kagent-host: $1.kagent" -H 'Content-Type: application/json' -d "$body" "$gw/")
+              answer=$(printf '%s' "$out" | jq -r '[.result.artifacts[]?.parts[]? | select(.kind == "text") | .text] | join(" ")')
+              echo "$1: $(printf '%s' "$out" | jq -r .result.status.state) | $answer" | cut -c1-300
+              printf '%s' "$out" | jq -e '.result.status.state == "completed"' >/dev/null
+              printf '%s' "$answer" | grep -q -i -E -- "$3"
+            }
+            ask card-data-agent "How many payments did card card_00006087 make in the last 30 days?" "30 days"
+            ask risk-agent "What is the foreign transaction fee?" 'fee[_ ]schedule|2[.,]5 ?%'   # its citation or the fact
+          '''
+        }
+      }
+    }
+    stage('Eval gate (Langfuse experiment)') {
+      // the risk agent just deployed answers the eval dataset as a Langfuse experiment (agents/eval/langfuse_gate.py);
+      // below EVAL_MIN_ACCURACY the build fails and the release goes back to its previous revision (post)
+      when { environment name: 'DEPLOY', value: 'true' }
+      steps {
+        withCredentials([string(credentialsId: 'langfuse-public-key', variable: 'LANGFUSE_PUBLIC_KEY'),
+                         string(credentialsId: 'langfuse-secret-key', variable: 'LANGFUSE_SECRET_KEY'),
+                         string(credentialsId: 'a2a-key-coordinator', variable: 'A2A_KEY'),
+                         file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
+          sh 'docker build -q -t fraud/agent-eval:ci agents/eval >/dev/null'
+          script {
+            def gate = sh(returnStatus: true, script: '''
+              gw="http://fraud-control-plane:$(kubectl -n agentgateway-system get svc agentgateway-proxy -o jsonpath='{.spec.ports[0].nodePort}')"
+              prompt=$(printf '%s' "$PROMPT_FLAGS" | grep -o 'risk-agent=[0-9]*' | cut -d= -f2)
+              docker run --rm --network kind -e LANGFUSE_HOST -e LANGFUSE_PUBLIC_KEY -e LANGFUSE_SECRET_KEY -e A2A_KEY \
+                -e GATEWAY="$gw" fraud/agent-eval:ci langfuse_gate.py --agent risk-agent \
+                --run-name "risk-agent prompt v$prompt (Jenkins #$BUILD_NUMBER)" --min-accuracy "$EVAL_MIN_ACCURACY" --repeats 2
+            ''')
+            if (gate != 0) { error "eval gate failed" }
+          }
+        }
+      }
+    }
+  }
+  post {
+    success {
+      script { if (env.DEPLOY == 'true') { build job: 'card-support-coordinator', wait: false } }
+    }
+    unsuccessful {   // failed or aborted: an abort after the deploy rolls back too
+      // a release that is live but failed its readiness wait, smoke test or eval gate goes back to the previous revision
+      script {
+        if (env.DEPLOYED == 'true') {
+          withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
+            sh 'helm rollback $RELEASE -n kagent --wait --timeout 5m'
+          }
+          echo "$RELEASE rolled back to its previous revision"
+        }
+      }
+    }
+  }
+}

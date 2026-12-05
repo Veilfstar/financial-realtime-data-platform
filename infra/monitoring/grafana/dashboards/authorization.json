@@ -1,0 +1,552 @@
+{
+  "uid": "financial-authorization",
+  "title": "银行卡 · 授权诊断（合成数据）",
+  "timezone": "Asia/Shanghai",
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": false,
+  "graphTooltip": 1,
+  "time": {
+    "from": "2024-01-01T16:00:00Z",
+    "to": "2024-03-01T15:59:59Z"
+  },
+  "refresh": "",
+  "links": [
+    {
+      "title": "链路诊断",
+      "url": "/d/financial-ops",
+      "type": "link",
+      "targetBlank": true
+    },
+    {
+      "title": "风险与成熟结果",
+      "url": "http://127.0.0.1:18088/superset/dashboard/card-risk/",
+      "type": "link",
+      "targetBlank": true
+    }
+  ],
+  "panels": [
+    {
+      "id": 19,
+      "type": "stat",
+      "title": "授权笔数",
+      "description": "选择要检查的业务日期后显示该期间的授权事实笔数。",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawQuery": true,
+          "rawSql": "SELECT CASE WHEN COUNT(*) > 0 THEN COUNT(*) END AS requests FROM financial_rt.dwd_card_auth_detail WHERE business_date BETWEEN days_add(CAST('1970-01-01' AS DATE), CAST(FLOOR(($__unixEpochFrom() + 28800) / 86400) AS INT)) AND days_add(CAST('1970-01-01' AS DATE), CAST(FLOOR(($__unixEpochTo() + 28800) / 86400) AS INT))",
+          "format": "table",
+          "editorMode": "code",
+          "datasource": {
+            "type": "mysql",
+            "uid": "financial-doris"
+          }
+        }
+      ],
+      "datasource": {
+        "type": "mysql",
+        "uid": "financial-doris"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "无采样",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 20,
+      "type": "stat",
+      "title": "授权金额",
+      "description": "按 VND 显示所选期间的授权金额。",
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawQuery": true,
+          "rawSql": "SELECT SUM(amount_vnd) AS amount_vnd FROM financial_rt.dwd_card_auth_detail WHERE business_date BETWEEN days_add(CAST('1970-01-01' AS DATE), CAST(FLOOR(($__unixEpochFrom() + 28800) / 86400) AS INT)) AND days_add(CAST('1970-01-01' AS DATE), CAST(FLOOR(($__unixEpochTo() + 28800) / 86400) AS INT))",
+          "format": "table",
+          "editorMode": "code",
+          "datasource": {
+            "type": "mysql",
+            "uid": "financial-doris"
+          }
+        }
+      ],
+      "datasource": {
+        "type": "mysql",
+        "uid": "financial-doris"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyVND",
+          "noValue": "无采样",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 21,
+      "type": "stat",
+      "title": "迟到率 · 超过 60 秒",
+      "description": "迟到授权笔数除以授权总笔数。请结合 Kafka 积压定位瞬时上涨。",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawQuery": true,
+          "rawSql": "SELECT SUM(CASE WHEN received_ts > seconds_add(event_ts, 60) THEN 1 ELSE 0 END) / NULLIF(COUNT(*),0) AS late_share FROM financial_rt.dwd_card_auth_detail WHERE business_date BETWEEN days_add(CAST('1970-01-01' AS DATE), CAST(FLOOR(($__unixEpochFrom() + 28800) / 86400) AS INT)) AND days_add(CAST('1970-01-01' AS DATE), CAST(FLOOR(($__unixEpochTo() + 28800) / 86400) AS INT))",
+          "format": "table",
+          "editorMode": "code",
+          "datasource": {
+            "type": "mysql",
+            "uid": "financial-doris"
+          }
+        }
+      ],
+      "datasource": {
+        "type": "mysql",
+        "uid": "financial-doris"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "无采样",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 22,
+      "type": "stat",
+      "title": "迟到笔数",
+      "description": "迟到使用源端事件时间与接收时间之间的间隔。",
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawQuery": true,
+          "rawSql": "SELECT SUM(CASE WHEN received_ts > seconds_add(event_ts, 60) THEN 1 ELSE 0 END) AS late_requests FROM financial_rt.dwd_card_auth_detail WHERE business_date BETWEEN days_add(CAST('1970-01-01' AS DATE), CAST(FLOOR(($__unixEpochFrom() + 28800) / 86400) AS INT)) AND days_add(CAST('1970-01-01' AS DATE), CAST(FLOOR(($__unixEpochTo() + 28800) / 86400) AS INT))",
+          "format": "table",
+          "editorMode": "code",
+          "datasource": {
+            "type": "mysql",
+            "uid": "financial-doris"
+          }
+        }
+      ],
+      "datasource": {
+        "type": "mysql",
+        "uid": "financial-doris"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "无采样",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 23,
+      "title": "授权趋势 · 比较渠道和延迟",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "每日授权 · 按渠道",
+      "description": "比较 ATM、POS、电商渠道是否同时下降。",
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawQuery": true,
+          "rawSql": "SELECT CAST(DATEDIFF(business_date, CAST('1970-01-01' AS DATE)) AS BIGINT) * 86400 - 28800 AS time, COUNT(*) AS value, channel AS metric FROM financial_rt.dwd_card_auth_detail WHERE business_date BETWEEN days_add(CAST('1970-01-01' AS DATE), CAST(FLOOR(($__unixEpochFrom() + 28800) / 86400) AS INT)) AND days_add(CAST('1970-01-01' AS DATE), CAST(FLOOR(($__unixEpochTo() + 28800) / 86400) AS INT)) GROUP BY business_date, channel ORDER BY time",
+          "format": "time_series",
+          "editorMode": "code",
+          "datasource": {
+            "type": "mysql",
+            "uid": "financial-doris"
+          }
+        }
+      ],
+      "datasource": {
+        "type": "mysql",
+        "uid": "financial-doris"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "无采样",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 9,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 25,
+      "type": "timeseries",
+      "title": "每日迟到率 · 按渠道",
+      "description": "比较迟到是否集中在某渠道。",
+      "gridPos": {
+        "x": 8,
+        "y": 5,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawQuery": true,
+          "rawSql": "SELECT CAST(DATEDIFF(business_date, CAST('1970-01-01' AS DATE)) AS BIGINT) * 86400 - 28800 AS time, SUM(CASE WHEN received_ts > seconds_add(event_ts, 60) THEN 1 ELSE 0 END) / COUNT(*) AS value, channel AS metric FROM financial_rt.dwd_card_auth_detail WHERE business_date BETWEEN days_add(CAST('1970-01-01' AS DATE), CAST(FLOOR(($__unixEpochFrom() + 28800) / 86400) AS INT)) AND days_add(CAST('1970-01-01' AS DATE), CAST(FLOOR(($__unixEpochTo() + 28800) / 86400) AS INT)) GROUP BY business_date, channel ORDER BY time",
+          "format": "time_series",
+          "editorMode": "code",
+          "datasource": {
+            "type": "mysql",
+            "uid": "financial-doris"
+          }
+        }
+      ],
+      "datasource": {
+        "type": "mysql",
+        "uid": "financial-doris"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "无采样",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 9,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 26,
+      "type": "timeseries",
+      "title": "到达延迟 p95 · 按渠道",
+      "description": "按日、按渠道计算到达延迟 p95，便于发现只发生在某一渠道的长尾。",
+      "gridPos": {
+        "x": 16,
+        "y": 5,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawQuery": true,
+          "rawSql": "SELECT CAST(DATEDIFF(business_date, CAST('1970-01-01' AS DATE)) AS BIGINT) * 86400 - 28800 AS time, percentile_approx(timestampdiff(SECOND,event_ts,received_ts),0.95) AS value, channel AS metric FROM financial_rt.dwd_card_auth_detail WHERE business_date BETWEEN days_add(CAST('1970-01-01' AS DATE), CAST(FLOOR(($__unixEpochFrom() + 28800) / 86400) AS INT)) AND days_add(CAST('1970-01-01' AS DATE), CAST(FLOOR(($__unixEpochTo() + 28800) / 86400) AS INT)) GROUP BY business_date, channel ORDER BY time",
+          "format": "time_series",
+          "editorMode": "code",
+          "datasource": {
+            "type": "mysql",
+            "uid": "financial-doris"
+          }
+        }
+      ],
+      "datasource": {
+        "type": "mysql",
+        "uid": "financial-doris"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "无采样",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 9,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 27,
+      "title": "定位问题 · 迟到最多的日期与渠道",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 28,
+      "type": "table",
+      "title": "迟到排行",
+      "description": "在当前范围内按迟到笔数降序，便于定位具体业务日期和渠道。",
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawQuery": true,
+          "rawSql": "SELECT DATE_FORMAT(business_date, '%Y-%m-%d') AS business_day, channel, COUNT(*) AS requests, SUM(CASE WHEN received_ts > seconds_add(event_ts, 60) THEN 1 ELSE 0 END) AS late_requests, SUM(CASE WHEN received_ts > seconds_add(event_ts, 60) THEN 1 ELSE 0 END) / COUNT(*) AS late_share FROM financial_rt.dwd_card_auth_detail WHERE business_date BETWEEN days_add(CAST('1970-01-01' AS DATE), CAST(FLOOR(($__unixEpochFrom() + 28800) / 86400) AS INT)) AND days_add(CAST('1970-01-01' AS DATE), CAST(FLOOR(($__unixEpochTo() + 28800) / 86400) AS INT)) GROUP BY business_date,channel HAVING late_requests > 0 ORDER BY late_requests DESC,business_date LIMIT 30",
+          "format": "table",
+          "editorMode": "code",
+          "datasource": {
+            "type": "mysql",
+            "uid": "financial-doris"
+          }
+        }
+      ],
+      "datasource": {
+        "type": "mysql",
+        "uid": "financial-doris"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "无采样",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "business_day"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "业务日期"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "channel"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "渠道"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "requests"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "授权笔数"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "late_requests"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "迟到笔数"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "late_share"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "迟到率"
+              },
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    }
+  ]
+}

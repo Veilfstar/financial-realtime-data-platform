@@ -1,0 +1,21 @@
+{{- range $name, $a := include "card-support.agents" . | fromYaml }}
+---
+# replicas are left to KEDA (scaledobjects.yaml): the controller sets them only when spec.deployment.replicas is set
+apiVersion: kagent.dev/v1alpha2
+kind: Agent
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  {{- $p := $a.promptOf | default $name }}
+  {{- with (index $.Values.promptVersions $p) }}
+  annotations: {card-support/prompt: "card-support/{{ $p }} v{{ . }}"}
+  {{- end }}
+spec:
+  type: Declarative
+  description: {{ $a.description | quote }}
+  declarative:
+    {{- include "card-support.declarative" (dict "name" $name "a" $a "root" $) | nindent 4 }}
+    deployment:
+      labels: {app.kubernetes.io/part-of: card-support, card-support/release: {{ $.Release.Name }}}
+      resources: {{- toYaml $.Values.resources | nindent 8 }}
+{{- end }}

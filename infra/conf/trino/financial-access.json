@@ -1,0 +1,11 @@
+{
+  "catalogs": [
+    {"catalog": "delta|lakefs|system", "allow": "read-only"}
+  ],
+  "tables": [
+    {"catalog": "delta", "schema": "bronze|silver", "table": "(raw_customers|stg_customers)(\\$.*)?", "privileges": []},
+    {"catalog": "delta", "schema": "gold", "table": "dim_customer", "privileges": ["SELECT"],
+      "columns": [{"name": "full_name", "allow": false}, {"name": "dob", "allow": false}]},
+    {"catalog": "lakefs|delta|system", "privileges": ["SELECT"]}
+  ]
+}

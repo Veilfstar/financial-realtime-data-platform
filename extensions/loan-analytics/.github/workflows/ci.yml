@@ -1,0 +1,448 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements. See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License. You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: CI Build & Verification
+
+on:
+  push:
+    branches: [ "**" ]
+  pull_request:
+    branches: [ "main", "develop" ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+
+  compilation-checks:
+    name: Compile & Lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: |
+            extractor/requirements.txt
+            dbt/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          pip install -r extractor/requirements.txt
+          pip install -r dbt/requirements.txt
+          pip install -r requirements-dev.txt
+
+      - name: Python syntax check - extractor and control plane
+        run: python -m py_compile extractor/*.py controlplane/*.py airflow/dags/*.py scripts/airflow_trigger.py
+
+      - name: Python syntax check - bootstrap
+        run: python -m py_compile docker/superset/bootstrap_superset_assets.py docker/superset/asset_specs.py
+
+      - name: Python syntax check - scripts
+        run: python -m py_compile scripts/check_licenses.py
+
+      - name: Lint - ruff
+        run: ruff check .
+
+      - name: Lint - shellcheck
+        run: |
+          shellcheck --severity=warning \
+            docker/fineract-postgresql/initdb/001_init_fineract_databases.sh \
+            docker/postgres-warehouse/initdb/002_create_warehouse_roles.sh \
+            docker/superset/init_superset.sh \
+            docker/superset/refresh_superset_assets.sh \
+            scripts/bootstrap_fineract_source.sh \
+            scripts/bootstrap_source.sh \
+            scripts/common.sh \
+            scripts/run_extractor_backfill.sh \
+            scripts/run_extractor_incremental.sh \
+            scripts/run_pipeline.sh \
+            scripts/stop_fineract_backend.sh \
+            scripts/verify_extraction.sh \
+            scripts/bootstrap_cdc_sources.sh \
+            loadtest/run_stages.sh \
+            loadtest/verify_incremental_equivalence.sh
+
+      - name: Lint - sqlfluff
+        run: |
+          sqlfluff lint dbt/models dbt/tests \
+            --exclude-rules structure.column_order,structure.join_condition_order,references.qualification
+
+      - name: Unit tests - extractor, control plane, superset (no database)
+        run: pytest tests/unit -v
+
+      - name: dbt parse - validate all SQL models and refs (no DB connection)
+        run: |
+          cd dbt
+          dbt deps
+          dbt parse --profiles-dir . --target local
+
+  airflow-dags:
+    name: Airflow DAG integrity (real Airflow)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Install Airflow and the control plane dependencies
+        run: |
+          pip install "apache-airflow==3.1.5" \
+            --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.1.5/constraints-3.11.txt"
+          pip install -r extractor/requirements.txt pytest
+
+      - name: DAG import and structure tests (must not be skipped)
+        env:
+          FBI_REQUIRE_AIRFLOW: "true"
+        run: pytest tests/airflow -v
+
+  java-build:
+    name: Java CDC sink & load generator (tests + ASF license gate)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Start a warehouse for the database-backed sink tests
+        run: |
+          docker run -d --name fbi-test-warehouse -e POSTGRES_DB=analytics -e POSTGRES_USER=analytics_admin \
+            -e POSTGRES_PASSWORD=ci-only -p 5434:5432 postgres:18.3
+          for i in $(seq 1 30); do
+            docker exec fbi-test-warehouse pg_isready -U analytics_admin -d analytics && break
+            sleep 2
+          done
+          docker exec fbi-test-warehouse psql -U analytics_admin -d analytics -c \
+            "CREATE ROLE analytics_loader LOGIN PASSWORD 'analytics_loader_dev_only'"
+          docker cp warehouse/schema fbi-test-warehouse:/schema
+          docker cp contracts fbi-test-warehouse:/contracts
+          docker exec fbi-test-warehouse sh -c "cd /schema && psql -U analytics_admin -d analytics -v ON_ERROR_STOP=1 -q \
+            -f platform.sql -f access_control.sql"
+          docker exec fbi-test-warehouse sh -c "psql -U analytics_admin -d analytics -v ON_ERROR_STOP=1 -q -c \
+            \"SELECT meta.load_table_contract(pg_read_file('/contracts/fineract_tables.json')::jsonb)\" -c \
+            'SELECT meta.provision_raw_tables()'"
+          docker exec fbi-test-warehouse psql -U analytics_admin -d analytics -v ON_ERROR_STOP=1 -q -c \
+            "GRANT USAGE ON SCHEMA meta, raw, raw_shadow TO analytics_loader; \
+             GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA meta TO analytics_loader; \
+             GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA raw, raw_shadow TO analytics_loader; \
+             GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA meta TO analytics_loader; \
+             REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON meta.ingestion_ownership, meta.cutover_approval, \
+               meta.reconciliation_run, meta.ingestion_ownership_audit, meta.platform_settings FROM analytics_loader; \
+             GRANT fbi_control_plane TO analytics_loader"
+
+      - name: Build, unit test and check dependency licenses (Category A only)
+        env:
+          FBI_TEST_DB_URL: jdbc:postgresql://localhost:5434/analytics
+          FBI_TEST_DB_ADMIN_PASSWORD: ci-only
+        run: |
+          export JAVA_HOME="${JAVA_HOME_17_X64}"
+          mvn -B -f ingestion/pom.xml verify
+
+      - name: Fail if the database-backed or Kafka/PostgreSQL container tests were skipped
+        run: |
+          if grep -rlE "warehouse database not reachable|Docker is not available" ingestion/*/target/surefire-reports/*.xml; then
+            echo "The warehouse-backed or Testcontainers sink tests were skipped; they must run in CI"; exit 1
+          fi
+
+  integration-test:
+    name: End-to-End Build & Smoke Test
+    runs-on: ubuntu-24.04
+    needs: compilation-checks
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Copy env config
+        run: |
+          cp .env.example .env
+          echo "SOURCE_DB_HOST=fineract-db" >> .env
+          echo "SOURCE_DB_HOST_PORT=5432" >> .env
+
+      - name: Remove stale volumes from any previous run
+        run: docker compose down -v --remove-orphans 2>/dev/null || true
+
+      - name: Create external Docker network required by extractor service
+        run: docker network create fineract_default || true
+
+      - name: Build Docker images
+        run: docker compose build
+
+      - name: Start data services
+        run: docker compose up -d fineract-db warehouse dbt
+
+      - name: Wait for fineract-db to be ready
+        run: |
+          for i in $(seq 1 30); do
+            STATUS=$(docker inspect --format='{{.State.Status}}' fineract-bi-fineract-db 2>/dev/null || echo "missing")
+            if [ "$STATUS" = "exited" ] || [ "$STATUS" = "dead" ]; then
+              echo "ERROR: fineract-db container exited unexpectedly"
+              docker logs fineract-bi-fineract-db
+              exit 1
+            fi
+            docker exec fineract-bi-fineract-db pg_isready -U root -d postgres && break
+            [ "$i" -eq 30 ] && { echo "ERROR: fineract-db never became ready"; docker logs fineract-bi-fineract-db; exit 1; }
+            sleep 3
+          done
+
+      - name: Wait for warehouse to be ready
+        run: |
+          for i in $(seq 1 30); do
+            STATUS=$(docker inspect --format='{{.State.Status}}' fineract-bi-warehouse 2>/dev/null || echo "missing")
+            if [ "$STATUS" = "exited" ] || [ "$STATUS" = "dead" ]; then
+              echo "ERROR: warehouse container exited unexpectedly"
+              docker logs fineract-bi-warehouse
+              exit 1
+            fi
+            docker exec fineract-bi-warehouse pg_isready -U analytics_admin -d analytics && break
+            [ "$i" -eq 30 ] && { echo "ERROR: warehouse never became ready"; docker logs fineract-bi-warehouse; exit 1; }
+            sleep 3
+          done
+
+      - name: Create Fineract schema in source database
+        run: |
+          docker exec -i \
+            -e PGPASSWORD=skdcnwauicn2ucnaecasdsajdnizucawencascdca \
+            fineract-bi-fineract-db \
+            psql -U root -d fineract_default \
+            < warehouse/seed/schema_fineract_source.sql
+
+      - name: Seed Fineract source database
+        run: |
+          docker exec -i \
+            -e PGPASSWORD=skdcnwauicn2ucnaecasdsajdnizucawencascdca \
+            fineract-bi-fineract-db \
+            psql -U root -d fineract_default \
+            < warehouse/seed/seed_fineract_source.sql
+
+      - name: Create bi_connector_source views and grant reader access
+        run: bash scripts/bootstrap_source.sh
+
+      - name: Run ELT pipeline (backfill)
+        run: docker compose run --rm -T extractor python -m extractor.cli backfill
+
+      - name: Install dbt packages (dbt-utils)
+        run: docker compose exec -T dbt dbt deps
+
+      - name: Load dbt seeds - certified metric catalog
+        run: docker compose exec -T dbt dbt seed
+
+      - name: Run dbt models
+        run: docker compose exec -T dbt dbt run
+
+      - name: Run dbt tests - schema, dbt-utils expression and singular tests
+        run: docker compose exec -T dbt dbt test
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Install RLS test dependencies
+        run: |
+          pip install -r extractor/requirements.txt
+          pip install -r requirements-dev.txt
+
+      - name: Integration tests - write path, feature-flag cutover, fencing, multi-bank RLS
+        env:
+          WAREHOUSE_DB_HOST: localhost
+          WAREHOUSE_DB_PORT: "5434"
+          WAREHOUSE_DB_NAME: analytics
+          WAREHOUSE_READER_USER: analytics_reader
+          WAREHOUSE_READER_PASSWORD: analytics_reader_dev_only
+          WAREHOUSE_LOADER_USER: analytics_loader
+          WAREHOUSE_LOADER_PASSWORD: analytics_loader_dev_only
+          WAREHOUSE_ENGINE_USER: analytics_engine
+          WAREHOUSE_ENGINE_PASSWORD: analytics_engine_dev_only
+          WAREHOUSE_ADMIN_USER: analytics_admin
+          WAREHOUSE_ADMIN_PASSWORD: analytics_admin_dev_only
+        run: pytest tests/integration -v
+
+      - name: Smoke 01 - PAR hierarchy PAR 30 >= PAR 60 >= PAR 90 always
+        run: |
+          SQL="SELECT COUNT(*) FROM analytics.mart_delinquency_par WHERE bucket_key = -1 AND (par_30_ratio < par_60_ratio OR par_60_ratio < par_90_ratio)"
+          BAD=$(docker compose exec -T warehouse psql -U analytics_admin -d analytics -t -A -c "$SQL")
+          echo "PAR hierarchy violations: $BAD"
+          [ "$BAD" -eq 0 ] || { echo "FAIL: PAR cumulative invariant broken"; exit 1; }
+
+      - name: Smoke 02 - standard_par_band only contains expected values
+        run: |
+          SQL="SELECT COUNT(*) FROM analytics.mart_delinquency_par WHERE standard_par_band NOT IN ('Performing','Watch-list','PAR 30-59','PAR 60-89','PAR 90+','All Portfolio')"
+          BAD=$(docker compose exec -T warehouse psql -U analytics_admin -d analytics -t -A -c "$SQL")
+          echo "Invalid par_band values: $BAD"
+          [ "$BAD" -eq 0 ] || { echo "FAIL: unexpected standard_par_band value"; exit 1; }
+
+      - name: Smoke 03 - rollup completeness every office+product+date has bucket_key=-1 row
+        run: |
+          SQL="SELECT COUNT(*) FROM (SELECT DISTINCT snapshot_date, office_id, product_id FROM analytics.mart_delinquency_par WHERE bucket_key <> -1) combos LEFT JOIN analytics.mart_delinquency_par r ON r.snapshot_date = combos.snapshot_date AND r.office_id = combos.office_id AND r.product_id = combos.product_id AND r.bucket_key = -1 WHERE r.snapshot_date IS NULL"
+          BAD=$(docker compose exec -T warehouse psql -U analytics_admin -d analytics -t -A -c "$SQL")
+          echo "Missing rollup rows: $BAD"
+          [ "$BAD" -eq 0 ] || { echo "FAIL: missing All Portfolio rollup row for some office+product+date"; exit 1; }
+
+      - name: Smoke 04 - no orphan mart rows office_id not in dim_office
+        run: |
+          SQL="SELECT COUNT(*) FROM analytics.mart_delinquency_par p LEFT JOIN analytics.dim_office o ON p.office_id = o.office_id WHERE o.office_id IS NULL"
+          BAD=$(docker compose exec -T warehouse psql -U analytics_admin -d analytics -t -A -c "$SQL")
+          echo "Orphan rows (no dim_office match): $BAD"
+          [ "$BAD" -eq 0 ] || { echo "FAIL: mart has office_ids not in dim_office"; exit 1; }
+
+      - name: Smoke 05 - no date spine gaps within each office+product series
+        run: |
+          SQL="SELECT COUNT(*) FROM (SELECT spine.d, combos.office_id, combos.product_id FROM (SELECT office_id, product_id, MIN(snapshot_date) AS min_d, MAX(snapshot_date) AS max_d FROM analytics.mart_delinquency_par WHERE bucket_key = -1 GROUP BY office_id, product_id) combos CROSS JOIN LATERAL (SELECT generate_series(combos.min_d, combos.max_d, '1 day'::interval)::date AS d) spine) expected LEFT JOIN analytics.mart_delinquency_par p ON p.snapshot_date = expected.d AND p.office_id = expected.office_id AND p.product_id = expected.product_id AND p.bucket_key = -1 WHERE p.snapshot_date IS NULL"
+          BAD=$(docker compose exec -T warehouse psql -U analytics_admin -d analytics -t -A -c "$SQL")
+          echo "Missing date spine rows: $BAD"
+          [ "$BAD" -eq 0 ] || { echo "FAIL: gaps in daily snapshot series within a combo's active range"; exit 1; }
+
+      - name: Smoke 06 - NPA amount never exceeds total portfolio amount
+        run: |
+          SQL="SELECT COUNT(*) FROM analytics.mart_delinquency_par WHERE bucket_key = -1 AND npa_amount > total_portfolio_amount * 1.001"
+          BAD=$(docker compose exec -T warehouse psql -U analytics_admin -d analytics -t -A -c "$SQL")
+          echo "NPA > portfolio rows: $BAD"
+          [ "$BAD" -eq 0 ] || { echo "FAIL: npa_amount exceeds total_portfolio_amount"; exit 1; }
+
+      - name: Smoke 07 - each PAR ratio is between 0 and 1
+        run: |
+          SQL="SELECT COUNT(*) FROM analytics.mart_delinquency_par WHERE bucket_key = -1 AND (par_30_ratio < 0 OR par_30_ratio > 1 OR par_60_ratio < 0 OR par_60_ratio > 1 OR par_90_ratio < 0 OR par_90_ratio > 1 OR npa_ratio < 0 OR npa_ratio > 1)"
+          BAD=$(docker compose exec -T warehouse psql -U analytics_admin -d analytics -t -A -c "$SQL")
+          echo "Out-of-range ratio rows: $BAD"
+          [ "$BAD" -eq 0 ] || { echo "FAIL: ratio outside [0,1]"; exit 1; }
+
+      - name: Smoke 08 - per-component amounts never exceed GLP in portfolio health
+        run: |
+          SQL="SELECT COUNT(*) FROM analytics.mart_portfolio_health WHERE par_outstanding_amount > gross_loan_portfolio * 1.001 OR npa_outstanding_amount > gross_loan_portfolio * 1.001 OR performing_outstanding_amount > gross_loan_portfolio * 1.001"
+          BAD=$(docker compose exec -T warehouse psql -U analytics_admin -d analytics -t -A -c "$SQL")
+          echo "Component > GLP rows: $BAD"
+          [ "$BAD" -eq 0 ] || { echo "FAIL: portfolio component exceeds GLP"; exit 1; }
+
+      - name: Smoke 09 - disbursement transactions exist pipeline wrote data
+        run: |
+          SQL="SELECT COUNT(*) FROM analytics.mart_portfolio_health WHERE disbursed_amount_on_date > 0"
+          COUNT=$(docker compose exec -T warehouse psql -U analytics_admin -d analytics -t -A -c "$SQL")
+          echo "Rows with disbursements: $COUNT"
+          [ "$COUNT" -gt 0 ] || { echo "FAIL: no disbursement rows - extractor wrote nothing"; exit 1; }
+
+      - name: Smoke 10 - all expected offices present in latest snapshot
+        run: |
+          SQL="SELECT COUNT(DISTINCT office_id) FROM analytics.mart_portfolio_health WHERE snapshot_date = (SELECT MAX(snapshot_date) FROM analytics.mart_portfolio_health)"
+          COUNT=$(docker compose exec -T warehouse psql -U analytics_admin -d analytics -t -A -c "$SQL")
+          echo "Offices in latest snapshot: $COUNT"
+          [ "$COUNT" -ge 3 ] || { echo "FAIL: expected >=3 offices, got $COUNT"; exit 1; }
+
+      - name: Smoke 11 - no future snapshot dates date spine not beyond today
+        run: |
+          SQL="SELECT COUNT(*) FROM analytics.mart_delinquency_par WHERE snapshot_date > CURRENT_DATE"
+          BAD=$(docker compose exec -T warehouse psql -U analytics_admin -d analytics -t -A -c "$SQL")
+          echo "Future snapshot rows: $BAD"
+          [ "$BAD" -eq 0 ] || { echo "FAIL: snapshot_date beyond today"; exit 1; }
+
+      - name: Start Superset
+        run: docker compose up -d superset
+
+      - name: Wait for Superset to be healthy
+        run: |
+          for i in $(seq 1 40); do
+            docker compose exec -T superset curl -sf http://localhost:8088/health | grep -q OK && break
+            [ "$i" -eq 40 ] && { echo "ERROR: Superset never became healthy"; exit 1; }
+            sleep 5
+          done
+
+      - name: Smoke 12 - Superset is up and serving the health endpoint
+        run: |
+          docker compose exec -T superset curl -sf http://localhost:8088/health | grep -q OK
+          echo "Superset health: OK"
+
+      - name: Smoke 13 - repayment schedule rows were extracted to raw
+        run: |
+          SQL="SELECT COUNT(*) FROM raw.raw_m_loan_repayment_schedule"
+          COUNT=$(docker compose exec -T warehouse psql -U analytics_admin -d analytics -t -A -c "$SQL")
+          echo "raw_m_loan_repayment_schedule rows: $COUNT"
+          [ "$COUNT" -gt 0 ] || { echo "FAIL: no repayment schedule rows in raw layer"; exit 1; }
+
+      - name: Smoke 14 - mart_repayment_behavior collection efficiency ratio is between 0 and 2
+        run: |
+          SQL="SELECT COUNT(*) FROM analytics.mart_repayment_behavior WHERE collection_efficiency_ratio < 0 OR collection_efficiency_ratio > 2"
+          BAD=$(docker compose exec -T warehouse psql -U analytics_admin -d analytics -t -A -c "$SQL")
+          echo "Collection efficiency out-of-range rows: $BAD"
+          [ "$BAD" -eq 0 ] || { echo "FAIL: collection_efficiency_ratio outside expected bounds"; exit 1; }
+
+      - name: Smoke 15 - repayment component parts do not exceed total repayment amount
+        run: |
+          SQL="SELECT COUNT(*) FROM analytics.mart_repayment_behavior WHERE (principal_collected + interest_collected + fee_collected + penalty_collected + overpayment_collected) > actual_collected_amount * 1.001"
+          BAD=$(docker compose exec -T warehouse psql -U analytics_admin -d analytics -t -A -c "$SQL")
+          echo "Component sum exceeds total rows: $BAD"
+          [ "$BAD" -eq 0 ] || { echo "FAIL: repayment component sum exceeds actual_collected_amount"; exit 1; }
+
+      - name: Smoke 16 - on_time_payment_count uses obligations_met_on_date logic
+        run: |
+          SQL="SELECT COUNT(*) FROM analytics.mart_repayment_behavior WHERE on_time_payment_count < 0"
+          BAD=$(docker compose exec -T warehouse psql -U analytics_admin -d analytics -t -A -c "$SQL")
+          echo "Negative on_time_payment_count rows: $BAD"
+          [ "$BAD" -eq 0 ] || { echo "FAIL: on_time_payment_count is negative"; exit 1; }
+
+      - name: Smoke 17 - restructured_installment_count is non-negative and seed has some
+        run: |
+          SQL="SELECT COUNT(*) FROM analytics.mart_repayment_behavior WHERE restructured_installment_count < 0"
+          BAD=$(docker compose exec -T warehouse psql -U analytics_admin -d analytics -t -A -c "$SQL")
+          [ "$BAD" -eq 0 ] || { echo "FAIL: restructured_installment_count is negative"; exit 1; }
+          SQL2="SELECT SUM(restructured_installment_count) FROM analytics.mart_repayment_behavior"
+          TOTAL=$(docker compose exec -T warehouse psql -U analytics_admin -d analytics -t -A -c "$SQL2")
+          echo "Total restructured installments: $TOTAL"
+          [ "$TOTAL" -gt 0 ] || { echo "FAIL: no restructured installments found in seed data"; exit 1; }
+
+      - name: Smoke 18 - recovery repayments extracted and visible in mart
+        run: |
+          SQL="SELECT COUNT(*) FROM raw.raw_m_loan_transaction WHERE transaction_type_enum = 8"
+          COUNT=$(docker compose exec -T warehouse psql -U analytics_admin -d analytics -t -A -c "$SQL")
+          echo "Recovery repayment raw rows: $COUNT"
+          [ "$COUNT" -gt 0 ] || { echo "FAIL: no recovery repayment transactions (type=8) in raw layer"; exit 1; }
+          SQL2="SELECT SUM(recovery_repayment_amount) FROM analytics.mart_repayment_behavior"
+          TOTAL=$(docker compose exec -T warehouse psql -U analytics_admin -d analytics -t -A -c "$SQL2")
+          echo "Total recovery amount in mart: $TOTAL"
+          [ "$TOTAL" != "" ] || { echo "FAIL: recovery_repayment_amount missing from mart"; exit 1; }
+
+      - name: Incremental dbt build equals a full rebuild after source changes
+        run: bash loadtest/verify_incremental_equivalence.sh
+
+      - name: Collect container logs on failure
+        if: failure()
+        run: |
+          mkdir -p ci-logs
+          docker compose logs --no-color --timestamps > ci-logs/docker-compose.log 2>&1 || true
+          docker ps -a > ci-logs/docker-ps.txt 2>&1 || true
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-logs-${{ github.run_id }}
+          path: ci-logs/
+          retention-days: 5
+
+      - name: Tear down
+        if: always()
+        run: docker compose down

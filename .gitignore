@@ -1,0 +1,54 @@
+# secrets — never commit
+.env
+.env.*
+!.env.example
+.secrets/
+infra/conf/seaweedfs/s3.json
+infra/conf/datahub/user.props
+
+# terraform state, ansible inventory (VM IP)
+.terraform/
+*.tfstate
+*.tfstate.*
+tfplan
+*.tfvars
+crash*.log
+infra/ansible/inventory/hosts.ini
+
+# generated data
+data/
+*.parquet
+
+# local reference archive
+/UPSTREAM.md
+/docs/reuse_manifest.csv
+/docs/images/airflow_connections.png
+/docs/images/airflow_variables.png
+/docs/images/cicd_jenkins_credentials.png
+
+# python, tests (pytest --cov, mutmut, hypothesis, locust --html)
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.coverage
+htmlcov/
+mutants/
+mutmut.txt
+.hypothesis/
+.ipynb_checkpoints/
+report.html
+
+# dbt
+pipelines/dbt/target/
+pipelines/dbt/dbt_packages/
+pipelines/dbt/.user.yml
+logs/
+
+# notebook outputs
+ml/notebooks/models/
+infra/.certs/
+
+# Windows thumbnails / folder settings
+Thumbs.db
+desktop.ini

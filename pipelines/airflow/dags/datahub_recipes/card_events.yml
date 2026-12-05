@@ -1,0 +1,14 @@
+source:
+  type: dbt
+  config:
+    manifest_path: ${DBT_TARGET}/manifest.json
+    catalog_path: ${DBT_TARGET}/catalog.json
+    run_results_paths: ["${DBT_TARGET}/build_results.json"]
+    target_platform: hive
+    include_column_lineage: true
+    node_name_pattern:
+      allow: [".*fact_authorization.*", ".*stg_authorizations.*", ".*stg_app_events.*", ".*authorization_reconciliation.*", ".*bridge_authorization_transaction.*"]
+sink:
+  type: datahub-rest
+  config:
+    server: ${DATAHUB_GMS_URL}

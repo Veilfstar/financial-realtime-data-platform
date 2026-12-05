@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Card warehouse event v1",
+  "type": "object",
+  "required": [
+    "schema_version", "source_system", "event_id", "event_type", "event_ts",
+    "ingest_ts", "trace_id", "payload", "business_date", "source_partition", "source_offset", "row_sequence"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "source_system": {"const": "card_demo"},
+    "event_id": {"type": "string", "minLength": 1, "maxLength": 64},
+    "event_type": {"enum": ["auth", "app", "risk_decision", "risk_alert"]},
+    "event_ts": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}$"},
+    "ingest_ts": {"type": "string", "format": "date-time"},
+    "trace_id": {"type": "string", "minLength": 1},
+    "payload": {"type": "object"},
+    "business_date": {"type": "string", "format": "date"},
+    "source_partition": {"type": "integer", "minimum": 0},
+    "source_offset": {"type": "integer", "minimum": 0},
+    "row_sequence": {"type": "integer"}
+  }
+}

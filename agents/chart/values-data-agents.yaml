@@ -1,0 +1,37 @@
+# Release card-support-data-agents (pipeline agents/Jenkinsfile.data-agents): the agents that read the card data, score
+# payments and search the policies through the three MCP servers. Only the coordinator may call them, through the
+# gateway.
+a2aCallers: [coordinator]
+agents:
+  card-data-agent:
+    description: Live data of the customer's card (profile, recent activity, 30/90/180-day history) and sections of the bank's card documents by id.
+    mcpServers:
+      card-data-mcp: [get_card_data, get_policy_chunk]
+    skills:
+      - id: card-data
+        name: Card data
+        description: What the bank's live data says about one card.
+        examples: ["How many payments did card card_00006087 make in the last 30 days?"]
+  risk-agent:
+    description: Fraud check of a payment the customer describes (the bank's fraud model) and answers from the bank's card policies (RAG).
+    mcpServers:
+      fraud-score-mcp: [score_payment]
+      policy-rag-mcp: [search_policy]
+    skills:
+      - id: payment-check
+        name: Payment check
+        description: Would the bank approve, ask for extra authentication, or decline this payment, and why.
+        examples: ["Will a 45,000,000 VND online payment on card card_00006087 go through?"]
+      - id: policy
+        name: Card policy
+        description: Fees, liability, disputes and authentication rules, with the document and section.
+        examples: ["Am I liable if someone used my card abroad?"]
+
+# A/B test of the risk agent's model config: B samples near-greedily and caps its answers (the global config leaves
+# llama.cpp's defaults: temperature 0.8, no cap). The test ran at weight 50 (half of the coordinator's calls to
+# risk-agent-b); B lost (docs/llm-platform/ab_testing.md), so it gets no live calls and stays reachable with header
+# x-agent-variant: b for later evaluations. Delete the entry to remove risk-agent-b.
+abTests:
+  risk-agent: {variant: risk-agent-b, modelConfig: qwen3-8b-precise, weight: 0}
+modelConfigs:
+  qwen3-8b-precise: {temperature: "0.2", maxTokens: 512}

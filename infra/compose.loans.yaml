@@ -1,0 +1,17 @@
+services:
+  airflow-scheduler:
+    networks: [default, platform-loans]
+    environment:
+      LOAN_RUNNER_TOKEN: ${LOAN_RUNNER_TOKEN:-}
+      LOAN_READ_DSN: ${LOAN_READ_DSN:-}
+    volumes:
+      - ../extensions/loan-analytics/dbt/target:/opt/airflow/loan-dbt-artifacts:ro
+  metric-api:
+    networks: [default, platform-loans]
+  trino:
+    networks: [default, platform-loans]
+  doris:
+    networks: [default, platform-loans]
+
+networks:
+  platform-loans: {external: true, name: financial-loan-bridge}

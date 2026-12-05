@@ -1,0 +1,57 @@
+name: Financial platform checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pytest pg8000==1.31.6
+      - run: python -m pytest -q tests
+      - run: python -m compileall -q generator infra pipelines services platform_control
+      - run: python infra/make_env.py
+      - run: python infra/prepare_loans.py
+      - run: docker compose -f infra/docker-compose.yaml -f infra/compose.extensions.yaml -f infra/compose.loans.yaml --profile '*' config --quiet
+      - run: docker compose -f extensions/loan-analytics/compose.yaml -f extensions/loan-analytics/compose.integration.yaml --profile '*' config --quiet
+      - run: dbt parse --project-dir pipelines/dbt --profiles-dir pipelines/dbt
+      - run: sh pipelines/airflow/test_release.sh
+      - run: python infra/release_financial.py --help
+  extension-images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 infra/make_env.py
+      - run: python3 infra/prepare_loans.py
+      - name: Build release images
+        run: |
+          docker compose -f infra/docker-compose.yaml -f infra/compose.extensions.yaml --profile '*' build metric-api control-api platform-exporter
+          for image in fraud-metric-api:latest fraud-control-api:latest fraud-platform-exporter:latest; do
+            docker image inspect --format '{{.RepoTags}} {{.Id}}' "$image"
+          done
+      - name: Validate monitoring configuration
+        run: |
+          docker run --rm -v "$PWD/infra/monitoring:/etc/prometheus:ro" --entrypoint /bin/promtool prom/prometheus:v3.5.0 check config /etc/prometheus/prometheus.yml
+          docker run --rm -v "$PWD/infra/monitoring:/etc/prometheus:ro" -w /etc/prometheus --entrypoint /bin/promtool prom/prometheus:v3.5.0 test rules financial-alerts.test.yml
+      - name: Exercise release database migration and rollback
+        env:
+          COMPOSE_PROFILES: core,batch,control,doris,metrics,monitor
+        run: |
+          stack() { docker compose -f infra/docker-compose.yaml -f infra/compose.extensions.yaml "$@"; }
+          stack up -d --wait control-db
+          stack run --rm -T --no-deps metric-registry-init
+          stack run --rm -T --no-deps --entrypoint python metric-registry-init - < tests/smoke_metric_registry.py
+          stack up -d --wait control-api
+          curl --fail --retry 5 http://127.0.0.1:18001/health
+      - name: Create a versioned release manifest
+        if: github.event_name == 'workflow_dispatch'
+        run: python3 infra/release_financial.py publish "$GITHUB_SHA"

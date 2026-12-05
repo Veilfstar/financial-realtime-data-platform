@@ -1,0 +1,41 @@
+name: Financial platform stage release
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Release operation on the configured stage host
+        type: choice
+        options: [publish, activate, rollback]
+        required: true
+      release:
+        description: Source SHA to publish or previously built release SHA
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: financial-stage
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    runs-on: [self-hosted, financial-platform]
+    env:
+      RELEASE_OPERATION: ${{ inputs.operation }}
+      RELEASE_ID: ${{ inputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+      - name: Require stage configuration and execute release
+        shell: bash
+        run: |
+          test -s infra/.env
+          if [ "$RELEASE_OPERATION" = publish ] && [ "$RELEASE_ID" != "$GITHUB_SHA" ]; then
+            echo "Release ID must match the source SHA for a new build" >&2
+            exit 2
+          fi
+          python3 infra/release_financial.py "$RELEASE_OPERATION" "$RELEASE_ID"

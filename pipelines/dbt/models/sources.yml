@@ -1,0 +1,35 @@
+version: 2
+
+sources:
+  - name: silver
+    schema: silver
+    description: Cleaned tables written by pipelines/spark/build_silver.py (PySpark).
+    tables:
+      - name: stg_customers
+        description: One row per source version of a customer; city normalized to customer_unit (34 units).
+      - name: stg_transactions
+        description: Deduplicated transactions with txn_unit (34 units) and auth_method filled for old rows.
+      - name: stg_authorizations
+        description: One request per auth_id with the first observed payload and the latest reception time.
+      - name: stg_app_events
+        description: One mobile banking event per event_id.
+
+  - name: bronze
+    schema: bronze
+    description: >
+      Faithful copies written by pipelines/spark/ingest_bronze.py. The small reference tables need no cleaning, so the gold
+      dimensions read them directly instead of going through a silver copy.
+    tables:
+      - name: raw_cards
+      - name: raw_accounts
+      - name: raw_disputes
+      - name: raw_merchants
+        description: city is already one of the 34 units (NULL for foreign merchants).
+
+  - name: card_cdc
+    schema: silver
+    tables:
+      - name: accounts_cdc_current
+      - name: cards_cdc_current
+      - name: merchants_cdc_current
+      - name: disputes_cdc_current

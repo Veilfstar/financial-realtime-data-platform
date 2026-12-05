@@ -1,0 +1,79 @@
+services:
+  fineract-db:
+    ports: !override ["127.0.0.1:15433:5432"]
+  warehouse:
+    ports: !override ["127.0.0.1:15434:5432"]
+    networks:
+      default: {}
+      platform-loans:
+        aliases: [loan-warehouse]
+  extractor:
+    command: ["tail", "-f", "/dev/null"]
+    volumes: !override [".:/app"]
+    environment:
+      SOURCE_DB_HOST: fineract-db
+      SOURCE_DB_PORT: "5432"
+  superset:
+    image: fineract-bi-platform-superset:4.1.1
+    mem_limit: 1g
+    environment:
+      SUPERSET_WEBSERVER_WORKERS: ${PLATFORM_SUPERSET_WORKERS:-1}
+    ports: !override ["127.0.0.1:18088:8088"]
+    networks:
+      default: {}
+      platform-loans: {}
+  loan-refresh:
+    extends: {file: compose.yaml, service: superset}
+    image: fineract-bi-platform-superset:4.1.1
+    container_name: fineract-bi-loan-refresh
+    ports: !reset []
+    healthcheck: {disable: true}
+    depends_on:
+      superset: {condition: service_healthy}
+    networks:
+      default: {}
+      platform-loans:
+        aliases: [loan-refresh]
+    environment:
+      RUNNER_KIND: refresh
+      LOAN_RUNNER_TOKEN: ${LOAN_RUNNER_TOKEN:-}
+      CARD_TRINO_URI: ${CARD_TRINO_URI:-}
+      CARD_DORIS_URI: ${CARD_DORIS_URI:-}
+      SUPERSET_CARD_ANALYST_PASSWORD: ${SUPERSET_CARD_ANALYST_PASSWORD:-}
+      RUNNER_STATE_DIR: /app/superset_home/runner
+    volumes:
+      - ../../services/financial_runner:/runner:ro
+    command: ["python", "/runner/runner.py"]
+  loan-ingest:
+    extends: {file: compose.yaml, service: extractor}
+    container_name: fineract-bi-loan-ingest
+    build: {context: ., dockerfile: docker/platform-runner/Dockerfile}
+    profiles: !reset []
+    environment:
+      SOURCE_DB_HOST: fineract-db
+      SOURCE_DB_PORT: "5432"
+      RUNNER_KIND: ingest
+      LOAN_RUNNER_TOKEN: ${LOAN_RUNNER_TOKEN:-}
+      PGHOST: warehouse
+      PGPORT: "5432"
+      PGDATABASE: ${WAREHOUSE_DB_NAME}
+      PGUSER: ${WAREHOUSE_LOADER_USER}
+      PGPASSWORD: ${WAREHOUSE_LOADER_PASSWORD}
+      DBT_PROFILES_DIR: /app/dbt
+      DBT_THREADS: ${DBT_THREADS:-4}
+      FBI_EXCLUDE_PII: ${FBI_EXCLUDE_PII:-true}
+    volumes: !override
+      - .:/app
+      - ../../services/financial_runner:/runner:ro
+      - loan_runner_state:/state
+    command: ["python", "/runner/runner.py"]
+    networks: !override
+      default: {}
+      platform-loans:
+        aliases: [loan-ingest]
+
+volumes:
+  loan_runner_state:
+
+networks:
+  platform-loans: {external: true, name: financial-loan-bridge}
