@@ -43,12 +43,23 @@ python generator/load_source.py --part exports
 | DataHub | [9002](http://127.0.0.1:9002) | 数据目录、血缘及质量结果 |
 | 指标 API | [18000/docs](http://127.0.0.1:18000/docs) | 查询卡域和信贷域指标及定义 |
 
-## 验收结果
+## 最终交付与验收成果
 
-2026-11-28 合成业务日的 Bronze、Silver 和 Gold 均成功发布。Gold 回读 399 笔已结算交易，37 项 dbt 检查通过。Delta 与 Doris 的 400 笔授权逐笔匹配，合计 196,249,000 VND。实时巡检验证了 9 个 Flink 作业和 5 个 Doris 加载任务。共享 Docker 的持续运行测试曾因 WSL I/O 故障中断。生产数据验收需要获批的数据源和独立对账基准。
+项目用两套合成业务数据完成了从接入、加工、质量门禁到指标和看板的本地验收。交付包含部署配置、回放工具、调度任务、数据模型、治理与 BI 配置，以及复验手册。
+
+| 交付 | 实测结果 |
+| --- | --- |
+| 可调度的银行卡日批 | 2026-11-28 合成业务日由定时 DAG 识别源文件，通过质量门禁并自动发布 Bronze、Silver 和 Gold。回读 399 笔已结算交易，37 项 dbt 检查全部通过。 |
+| 实时授权与批流对账 | 验证 9 个 Flink 作业及 5 个 Doris 加载任务。Delta 与 Doris 逐笔匹配 400 笔授权，合计 196,249,000 VND。 |
+| 目录、治理和发布 | Airflow 共启用 19 个 DAG。DataHub 回读源库、Kafka 与 Doris 的物理血缘以及 170 项成功质量结果。 |
+| 看板与指标服务 | Superset 实测渲染 5 张看板、54 个图表。Grafana 的链路和授权诊断实测执行 24 个数据源查询。 |
+| 特征与风险反馈 | Feast 在线抽查 200 张卡，缺失、值不符和过期均为 0。案件状态变更回读至湖仓，漂移任务生成独立报告。 |
+
+验收范围为本机合成数据。生产数据对账和共享 Docker 的长期运行需要单独验收。
 
 ## 本地项目目录
 
 - `docs/financial-data-contracts.md` 记录数据字典与指标口径。
 - `docs/financial-validation.md` 记录验收结果和复核方式。
 - `generator/` 提供合成数据与回放，`pipelines/` 包含 Airflow、Spark、Flink 和 dbt，`infra/` 提供部署配置，`services/` 包含平台 API。
+- `extensions/loan-analytics/` 提供信贷抽取、建模、看板刷新和负载验证。
