@@ -34,14 +34,19 @@ def main():
     parser.add_argument("--governance", action="store_true")
     parser.add_argument("--features", action="store_true")
     parser.add_argument("--cases", action="store_true")
+    parser.add_argument("--loan-snapshot", action="store_true")
+    parser.add_argument("--clearing", action="store_true")
+    parser.add_argument("--maintenance", action="store_true")
     parser.add_argument("--drift", action="store_true")
     parser.add_argument("--replay", type=date.fromisoformat, help="Queue one known export date before unpausing DP1")
     options = parser.parse_args()
     env = read_env()
     auth = b64encode(f"admin:{env['AIRFLOW_ADMIN_PASSWORD']}".encode()).decode()
     headers = {"Authorization": f"Basic {auth}", "Content-Type": "application/json"}
-    names = (*CORE, *(GOVERNANCE if options.governance else ()), *(FEATURES if options.features else ()),
-             *(CASES if options.cases else ()), *(("drift_monitoring",) if options.drift else ()))
+    groups = ((options.clearing, ("clearing_ledger",)), (options.loan_snapshot, ("loan_snapshot",)),
+              (options.maintenance, ("lakehouse_maintenance",)), (options.governance, GOVERNANCE),
+              (options.features, FEATURES), (options.cases, CASES), (options.drift, ("drift_monitoring",)))
+    names = CORE + tuple(name for enabled, group in groups if enabled for name in group)
     # Resolve every selected DAG before changing any pause state.
     listed = {name: request(headers, f"/dags/{name}") for name in names}
     if options.action == "enable" and options.replay:

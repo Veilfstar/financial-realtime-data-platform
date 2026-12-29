@@ -8,8 +8,8 @@ table bronze.raw_card_authorizations.
 ponytail: JSON, not Parquet. Flink's Parquet writer needs the Hadoop client jars on the classpath; JSON needs none,
 and Spark converts it to Delta in the next step anyway.
 
-A part file is closed at 64 MB or 30 minutes after it opened (the rollover default) and becomes visible on the next
-checkpoint (every 10 s). Until then it is an unfinished S3 multipart upload, so a reader never sees a half-written file.
+A part file is closed at 64 MB or 30 seconds after opening and becomes visible on the next
+checkpoint (10 s standalone, 60 s compact). Until then it is an unfinished S3 multipart upload, so a reader never sees a half-written file.
 
 Usage (stream profile up):
   docker exec flink-jobmanager flink run -d -py /opt/flink/jobs/raw_landing.py --topic card_authorizations --live   # live
@@ -34,18 +34,11 @@ APP_COLUMNS = (
     ("reason", "STRING"), ("received_ts", "STRING"),
 )
 
-if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--topic", help="override the selected stream's Kafka topic")
-    ap.add_argument("--stream", choices=["card_authorizations", "app_events"], default="card_authorizations")
-    ap.add_argument("--live", action="store_true", help="unbounded, resume from the group's committed offsets")
-    ap.add_argument("--from-ms", type=int, help="start at this Kafka timestamp (epoch ms) instead of the earliest offset")
-    ap.add_argument("--release", default="", help="code version, added to the job name (pipelines/flink/Jenkinsfile)")
-    args = ap.parse_args()
-    app = args.stream == "app_events"
-    topic = args.topic or args.stream
+def add_stream(t, statements, stream, args):
+    app = stream == "app_events"
+    topic = args.topic or stream
     if not topic or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for char in topic):
-        ap.error("invalid Kafka topic")
+        raise ValueError("invalid Kafka topic")
     columns = APP_COLUMNS if app else AUTH_COLUMNS
     declarations = ", ".join(f"`{name}` {kind}" for name, kind in columns)
     fields = ", ".join(f"`{name}`" for name, _ in columns)
@@ -65,13 +58,9 @@ if __name__ == "__main__":
     else:
         start = "'scan.startup.mode' = 'earliest-offset'"
     end = "" if args.live else ", 'scan.bounded.mode' = 'latest-offset'"
-    t = TableEnvironment.create(EnvironmentSettings.in_streaming_mode())
-    t.get_config().set("execution.checkpointing.interval", "10 s")   # files and Kafka offsets are committed on checkpoints
-    t.get_config().set("parallelism.default", "1")
-    if args.live:   # a backfill keeps Flink's default name, so the Jenkinsfile never upgrades it
-        t.get_config().set("pipeline.name", f"{job_name} {args.release}".strip())
+    src, sink = (f"src_{stream}", f"sink_{stream}") if args.compact else ("kafka_auth", "landing")
     t.execute_sql(f"""
-        CREATE TABLE kafka_auth (
+        CREATE TABLE {src} (
             {declarations},
             kafka_partition INT METADATA FROM 'partition' VIRTUAL,
             kafka_offset BIGINT METADATA FROM 'offset' VIRTUAL
@@ -83,16 +72,45 @@ if __name__ == "__main__":
             'json.ignore-parse-errors' = 'true'
         )""")
     t.execute_sql(f"""
-        CREATE TABLE landing (
+        CREATE TABLE {sink} (
             {declarations}, kafka_partition INT, kafka_offset BIGINT, {date} STRING
         ) PARTITIONED BY ({date}) WITH (
-            'connector' = 'filesystem', 'path' = 's3://lakehouse/landing/{args.stream}',
+            'connector' = 'filesystem', 'path' = 's3://lakehouse/landing/{stream}',
             'format' = 'json', 'sink.rolling-policy.file-size' = '64MB',
             'sink.rolling-policy.rollover-interval' = '30 s', 'sink.rolling-policy.check-interval' = '5 s'
         )""")
-    job = t.execute_sql(f"""
-        INSERT INTO landing
+    statements.add_insert_sql(f"""
+        INSERT INTO {sink}
         SELECT {fields}, kafka_partition, kafka_offset, SUBSTRING({clock}, 1, 10)
-        FROM kafka_auth WHERE {valid_shape}""")
+        FROM {src} WHERE {valid_shape}""")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--topic", help="override the selected stream's Kafka topic")
+    ap.add_argument("--stream", choices=["card_authorizations", "app_events"], default="card_authorizations")
+    ap.add_argument("--live", action="store_true", help="unbounded, resume from the group's committed offsets")
+    ap.add_argument("--from-ms", type=int, help="start at this Kafka timestamp (epoch ms) instead of the earliest offset")
+    ap.add_argument("--release", default="", help="code version, added to the job name (pipelines/flink/Jenkinsfile)")
+    ap.add_argument("--compact", action="store_true")
+    args = ap.parse_args()
+    if args.compact and (not args.live or args.topic or args.from_ms is not None):
+        ap.error("compact mode requires live group offsets without overrides")
+    job_name = "platform_landing" if args.compact else ("raw_app_landing" if args.stream == "app_events" else "raw_landing")
+    t = TableEnvironment.create(EnvironmentSettings.in_streaming_mode())
+    t.get_config().set("execution.checkpointing.interval", "60 s" if args.compact else "10 s")   # files and Kafka offsets are committed on checkpoints
+    t.get_config().set("parallelism.default", "1")
+    if args.live:   # a backfill keeps Flink's default name, so the Jenkinsfile never upgrades it
+        t.get_config().set("pipeline.name", f"{job_name} {args.release}".strip())
+    statements = t.create_statement_set()
+    if args.compact:
+        from cdc_landing import add_cdc
+        for stream in ("card_authorizations", "app_events"):
+            add_stream(t, statements, stream, args)
+        for mode in ("card", "risk", "cases"):
+            add_cdc(t, statements, mode)
+    else:
+        add_stream(t, statements, args.stream, args)
+    job = statements.execute()
     if not args.live:   # a live job never ends: `flink run -d` returns once it is submitted
         job.wait()

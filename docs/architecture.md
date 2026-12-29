@@ -1,3 +1,5 @@
+> 当前部署范围见 [README](../README.md) 和[运行手册](runbooks/financial-platform.md)。下方保留扩展架构资料。
+
 # Architecture
 
 Five pictures describe the platform, from the most general to the most detailed. Start with the overview.

@@ -254,3 +254,65 @@ python tests/smoke_scoring_model.py
 ```
 
 评分复验需要安装 `services/scoring_api/requirements.txt`、`confluent-kafka`，并让本机 Feast 注册库、Redis 和 Kafka 可达。验收脚本读取 `infra/.env` 的本机配置。
+
+## 运行优化与回退
+
+### 指标读版本
+
+GET 和 POST 的 Trino 指标默认要求区间内每天都有 `semantic.source_publication` 记录，由 Gold 发布任务写入。相邻同版本日期合并查询。缺日、版本集合不全或显式回放版本不匹配返回 409。跨版本回放应按版本分段。需要查看未发布数据时显式传 `allow_provisional=true`，并检查每个点的 `is_provisional`。实时 Doris、信贷和直接查询物理表的 BI 不受此门禁保护。
+
+### 合并落地
+
+新环境在 Kafka 和 Flink 就绪后使用 `python infra/flink/start_platform_jobs.py --compact`。五路 landing 共享一个 StatementSet，保留原始消费组和 S3 目录。其余四个作业独立运行。合并作业 checkpoint 间隔 60 秒，单路异常可能影响全部落地。验收时检查 checkpoint 完成、五路文件可读及日对账通过。
+
+已有环境须先停止输入、等旧作业追平、完成最终 checkpoint 并确认落地文件可见，再排空并停止原拓扑。禁止新旧作业同时写入。回退时同样排空合并作业，确认消费组提交位点后运行 `python infra/flink/start_platform_jobs.py`。两种拓扑不可交叉恢复 savepoint。默认启动方式仍为九个独立作业。
+
+### 存储与监控
+
+运行 `python infra/schedule_financial.py status --maintenance` 查看核心任务和维护任务，`enable --maintenance` 会同时启用这两组。仅启用维护可在 Airflow 界面单独打开 `lakehouse_maintenance`。每周日 04:30 按调度器时区执行，复用 Spark 池。至少 16 个文件且平均小于 32 MiB 时执行 OPTIMIZE。保留历史文件以供已发布版本回放，不执行 VACUUM。暂停该 DAG 可停止后续合并。
+
+Exporter 每个组件单独轮询，默认 30 秒，可通过 `NATIVE_POLL_SECONDS` 调整。监测 `financial_collector_snapshot_age_seconds` 和 `financial_collector_success`。超出三个周期或采集失败时停止暴露该组件旧值。
+
+### 清算复核
+
+`card_metrics_publish` 构建 `gold.settlement_review`，按 `review_status` 汇总可查看已确认、冲正、未匹配、多候选、共享授权和容差待复核交易。仅原精确桥接可确认。候选要求同卡同商户，交易时间不早于授权，默认间隔最多 86400 秒、差额不超过授权金额的 500 基点。参数为 dbt 变量 `review_seconds`、`review_bps`，仅供合成场景。交易时间不能代表实际清算入账时间，共享候选也不能证明分批结算。复核结果不改写账务。
+
+## 信贷副本与精简部署
+
+- 新装环境运行 `python infra/make_env.py` 和 `python infra/compact_metadata.py`。用生成的 `infra/compose.compact.generated.yaml` 替换 Compose 命令中的基础文件，继续附加 extensions 和 loans 配置。新卷 metadata_data 托管 Airflow、Metastore、DataHub、MLflow 和 Feast 五个库。原卷不会自动导入。已运行环境请继续使用原配置，禁止让两组数据库同时占用相同 DNS 别名。控制库因逻辑复制单独保留。
+- 信贷和卡域 Gold 就绪后，在 Airflow 单独启用 `loan_snapshot`，也可用 `python infra/schedule_financial.py enable --loan-snapshot` 同时启用核心任务。下次信贷集市发布触发单个 JDBC 语句读取三个集市。每次完整覆盖一个分区表，三个集市共用一次 Delta 提交。空集市或缺失范围键会阻止写入。当前输入仍来自 PostgreSQL。副本包含源行 JSON，应限制为受信任的分析环境。
+- Trino 示例见 `pipelines/dbt/analyses/card_loan_daily.sql`。依次绑定租户、来源和贷款币种。银行卡金额始终为 VND，仅按日并列展示，跨币种不可相加，卡域总额不可按机构或租户重复汇总。
+- 在已配置 Delta 外部目录并授权只读账号的环境中，以环境变量提供 DORIS_READER_PASSWORD，运行 `python infra/doris/check_federation.py 目录名 2024-01-02`。冻结输入后逐行比较交易和授权的编号、金额及渠道。任一侧为空、超过十万行或不一致均失败。此检查不证明历史版本查询或权限等价，保留 Trino。
+
+## 发布和服务开关
+
+开启 CONTROL_PUBLICATION_ENABLED 后，Gold 发布核对同业务日 Silver 已发布版本，将两层版本写入同一发布记录。重试出现版本变化时拒绝沿用原运行标识。该约束不覆盖直接访问物理表的用户。旧环境首次启用需要先发布对应日期的 Silver。
+
+指标定义在 `services/metric_api/metrics.json`。看板投影和汇总公式在 `services/metric_api/bi_projections.json`。修改后执行 `python infra/render_card_metrics.py` 生成银行卡与信贷看板的公式及九个共享 API 指标的定义哈希。已有注册表的版本不可覆盖，仍需按指标注册流程发布新版本并激活，再刷新 BI 和 DataHub。动态切换注册表不会改写已经生成的 BI 文件。
+
+指标注册表连接池每进程最多四个连接。可选 METRIC_REDIS_URL 开启五分钟缓存，只缓存已发布 Trino 查询，版本变化会生成新键。配置 METRIC_JWT_PUBLIC_KEY 和 METRIC_JWT_ISSUER 会在指标服务中关闭静态令牌回退。使用 RS256、受众 financial-metrics、scope 为 card:read 或 loan:read，信贷还需 tenant_id 匹配。启用前要先改造仍使用静态令牌的 Airflow 和监控调用方。控制服务使用独立的 JWT 配置。
+
+`generator/clearing.py` 提供有序的合成授权、分次扣款、无授权扣款和冲正重放。使用含时区的时间戳和整数 VND，按设置的时区、切日小时计算业务日。该模块独立于正式账务和历史精确桥接。
+
+### 合成清算和补跑
+
+首次使用须已有 Gold 数据库。Airflow 的 clearing_ledger 在调度时区每天 06:15 执行。可在 UI 手动触发，配置示例为 `{"business_date":"2026-01-01"}`。也可调用控制 API 的 `POST /pipelines/clearing_ledger/runs?business_date=2026-01-01`，提供操作员令牌及唯一 Idempotency-Key。作业写入 gold.synthetic_clearing，按 batch_date 替换指定场景，业务日按 UTC+7 凌晨四点切换。补跑只替换同一个批次，不清空相邻批次的跨日事件。日净流量应汇总 delta_vnd，net_vnd 为付款事件后的累计余额，不能逐行求和。
+
+### 发布和访问控制
+
+Silver、Gold、DP3 在启用控制发布时于质量检查前冻结 Delta 版本清单。提交发布时若版本变化，重新运行整个质量任务组，包含 freeze_versions。对旧任务只重跑 publish 无法补齐清单。历史数据直接表读仍需使用有权限的受控渠道。
+
+控制 API 可设置 CONTROL_JWT_PUBLIC_KEY 与 CONTROL_JWT_ISSUER，仅接受 RS256、受众 financial-control，必须带 sub、iat、exp、iss 及 scope。control:read 可读取，control:write 可执行操作，审计身份为 jwt: 加上 sub。配置公钥后旧的静态令牌无法用于这个服务，需要先为自动化调用方准备适配。默认本地部署保持原有令牌。连接池每进程上限六条。
+
+### Doris 联邦验证
+
+`python infra/doris/check_federation.py 目录名 2024-01-02 --history` 要求两张表各自最近两个历史版本在该日存在可辨别差异。空结果、相同快照、超过十万行、查询失败或不匹配均不通过。该检查不会切换服务路由。保留 Trino，避免绕过 Delta 日志直接读物理文件。
+
+### 快照发布与验收
+
+1. 使用当前代码部署控制 API，确认迁移 005 已创建 control.snapshot_release，发布角色能写入指标注册表。先设置 CONTROL_PUBLICATION_ENABLED=true。计划全量复制前检查对象存储空间，再设置 DP2_PHYSICAL_RELEASE=true 并更新调度器。关闭后新批次不再创建物理快照，已发布快照保持可查。
+2. 先跑同业务日 Silver 再跑 Gold。快照复制固定的两张 Silver 表和十张 Gold 表，逐表进行双向差集验证，检查所有初始 Delta 提交文件。每个运行使用独立目录。校验未完成、源版本变化或提交失败不得切换入口。
+3. 使用带控制 API 读权限的请求调用 GET /snapshots/2026-01-01。将返回的同一份清单交给 pipelines/spark/stage_release.py 的 read_snapshot，例如 read_snapshot(spark, manifest, "gold.fact_transaction")。指定 release_id 可回读旧版。清单只提供对象路径，读取数据仍需相应存储权限。快照包含客户数据，应限制存储访问。直接查询原始工作表仍可能看到未发布的写入。
+4. BI_VERIFY_REGISTRY=true 时，Airflow 在触发 Superset 刷新之前先核对相应域的 API 定义哈希。需部署新生成的 card_metrics_generated.py 和同目录 JSON，并保证调度器有可用的指标令牌。直接手动执行 Superset 脚本不会经过该检查。只有重新生成并重新部署后才会切换看板公式。
+5. 用 python infra/soak_financial.py --minutes 60 只读检查两个 Compose 项目。检查容器身份及启动时间、Superset、Grafana、服务接口、原生监控、Flink 检查点推进和五个 Doris 加载任务。任一异常立即退出，日志写入 data/validation/soak-*.jsonl。预检失败不能算完成一小时验收。
+6. 用 python infra/archive_optional.py 从当前 Git 提交归档 Agent、Kubernetes、Terraform 和 Jenkins 文件，保存 ZIP 和校验值到 data/archive。此操作不删除工作树源码，也不会包含未提交修改。

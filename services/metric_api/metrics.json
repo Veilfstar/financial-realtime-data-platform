@@ -1,0 +1,234 @@
+{
+  "card.dp1_quality_pass_rate": {
+    "engine": "quality",
+    "source": "_validation/dp1",
+    "day": "business_date",
+    "numerator": "passed_expectations",
+    "unit": "ratio",
+    "dimensions": [],
+    "denominator": "total_expectations",
+    "date_is_snapshot": false,
+    "requires_maturity": false
+  },
+  "card.settled_count": {
+    "engine": "trino",
+    "source": "delta.gold.fact_transaction",
+    "day": "CAST(txn_ts AS DATE)",
+    "numerator": "count(*)",
+    "unit": "count",
+    "dimensions": [
+      "channel",
+      "merchant_id"
+    ],
+    "denominator": null,
+    "date_is_snapshot": false,
+    "requires_maturity": false
+  },
+  "card.settled_amount": {
+    "engine": "trino",
+    "source": "delta.gold.fact_transaction",
+    "day": "CAST(txn_ts AS DATE)",
+    "numerator": "sum(amount_vnd)",
+    "unit": "VND",
+    "dimensions": [
+      "channel",
+      "merchant_id"
+    ],
+    "denominator": null,
+    "date_is_snapshot": false,
+    "requires_maturity": false
+  },
+  "card.active_settled_cards": {
+    "engine": "trino",
+    "source": "delta.gold.fact_transaction",
+    "day": "CAST(txn_ts AS DATE)",
+    "numerator": "count(DISTINCT card_id)",
+    "unit": "count",
+    "dimensions": [
+      "channel",
+      "merchant_id"
+    ],
+    "denominator": null,
+    "date_is_snapshot": false,
+    "requires_maturity": false
+  },
+  "card.authorization_count": {
+    "engine": "doris",
+    "source": "financial_rt.dwd_card_auth_detail",
+    "day": "business_date",
+    "numerator": "count(*)",
+    "unit": "count",
+    "dimensions": [
+      "channel",
+      "merchant_id"
+    ],
+    "denominator": null,
+    "date_is_snapshot": false,
+    "requires_maturity": false
+  },
+  "card.authorization_amount": {
+    "engine": "doris",
+    "source": "financial_rt.dwd_card_auth_detail",
+    "day": "business_date",
+    "numerator": "sum(amount_vnd)",
+    "unit": "VND",
+    "dimensions": [
+      "channel",
+      "merchant_id"
+    ],
+    "denominator": null,
+    "date_is_snapshot": false,
+    "requires_maturity": false
+  },
+  "card.active_authorized_cards": {
+    "engine": "doris",
+    "source": "financial_rt.dwd_card_auth_detail",
+    "day": "business_date",
+    "numerator": "count(DISTINCT card_id)",
+    "unit": "count",
+    "dimensions": [
+      "channel",
+      "merchant_id"
+    ],
+    "denominator": null,
+    "date_is_snapshot": false,
+    "requires_maturity": false
+  },
+  "card.mature_fraud_rate": {
+    "engine": "trino",
+    "source": "delta.gold.fact_transaction t LEFT JOIN delta.gold.label_transaction l USING(transaction_id)",
+    "day": "CAST(t.txn_ts AS DATE)",
+    "numerator": "sum(CASE WHEN l.is_fraud AND CAST(l.fraud_reported_ts AS DATE) <= {as_of} THEN 1 ELSE 0 END)",
+    "unit": "ratio",
+    "dimensions": [
+      "channel",
+      "merchant_id"
+    ],
+    "denominator": "count(*)",
+    "date_is_snapshot": false,
+    "requires_maturity": true
+  },
+  "card.mature_fraud_amount": {
+    "engine": "trino",
+    "source": "delta.gold.fact_transaction t LEFT JOIN delta.gold.label_transaction l USING(transaction_id)",
+    "day": "CAST(t.txn_ts AS DATE)",
+    "numerator": "sum(CASE WHEN l.is_fraud AND CAST(l.fraud_reported_ts AS DATE) <= {as_of} THEN t.amount_vnd ELSE 0 END)",
+    "unit": "VND",
+    "dimensions": [
+      "channel",
+      "merchant_id"
+    ],
+    "denominator": null,
+    "date_is_snapshot": false,
+    "requires_maturity": true
+  },
+  "loan.par_30_ratio": {
+    "engine": "loan",
+    "source": "analytics.mart_portfolio_health",
+    "day": "snapshot_date",
+    "numerator": "sum(par_outstanding_amount)",
+    "unit": "ratio",
+    "dimensions": [
+      "office_id",
+      "product_id"
+    ],
+    "denominator": "sum(gross_loan_portfolio)",
+    "date_is_snapshot": true,
+    "requires_maturity": false
+  },
+  "loan.npa_ratio": {
+    "engine": "loan",
+    "source": "analytics.mart_portfolio_health",
+    "day": "snapshot_date",
+    "numerator": "sum(npa_outstanding_amount)",
+    "unit": "ratio",
+    "dimensions": [
+      "office_id",
+      "product_id"
+    ],
+    "denominator": "sum(gross_loan_portfolio)",
+    "date_is_snapshot": true,
+    "requires_maturity": false
+  },
+  "loan.collection_efficiency_ratio": {
+    "engine": "loan",
+    "source": "analytics.mart_repayment_behavior",
+    "day": "reporting_date",
+    "numerator": "sum(actual_collected_amount)",
+    "unit": "ratio",
+    "dimensions": [
+      "office_id",
+      "product_id"
+    ],
+    "denominator": "sum(contractually_due_amount)",
+    "date_is_snapshot": false,
+    "requires_maturity": false
+  },
+  "card.strategy_approve_rate": {
+    "engine": "doris",
+    "source": "(\n    SELECT d.*, row_number() OVER\n        (PARTITION BY auth_id ORDER BY event_ts DESC, decision_id DESC) AS decision_rank\n    FROM financial_rt.dwd_risk_decision_detail d\n) final_decision",
+    "day": "business_date",
+    "numerator": "sum(CASE WHEN decision = 'approve' THEN 1 ELSE 0 END)",
+    "unit": "ratio",
+    "dimensions": [
+      "strategy_version"
+    ],
+    "denominator": "count(*)",
+    "date_is_snapshot": false,
+    "requires_maturity": false
+  },
+  "card.strategy_step_up_rate": {
+    "engine": "doris",
+    "source": "(\n    SELECT d.*, row_number() OVER\n        (PARTITION BY auth_id ORDER BY event_ts DESC, decision_id DESC) AS decision_rank\n    FROM financial_rt.dwd_risk_decision_detail d\n) final_decision",
+    "day": "business_date",
+    "numerator": "sum(CASE WHEN decision = 'step_up' THEN 1 ELSE 0 END)",
+    "unit": "ratio",
+    "dimensions": [
+      "strategy_version"
+    ],
+    "denominator": "count(*)",
+    "date_is_snapshot": false,
+    "requires_maturity": false
+  },
+  "card.strategy_decline_rate": {
+    "engine": "doris",
+    "source": "(\n    SELECT d.*, row_number() OVER\n        (PARTITION BY auth_id ORDER BY event_ts DESC, decision_id DESC) AS decision_rank\n    FROM financial_rt.dwd_risk_decision_detail d\n) final_decision",
+    "day": "business_date",
+    "numerator": "sum(CASE WHEN decision = 'decline' THEN 1 ELSE 0 END)",
+    "unit": "ratio",
+    "dimensions": [
+      "strategy_version"
+    ],
+    "denominator": "count(*)",
+    "date_is_snapshot": false,
+    "requires_maturity": false
+  },
+  "card.scoring_coverage": {
+    "engine": "doris",
+    "source": "financial_rt.dwd_card_auth_detail a LEFT JOIN (\n    SELECT d.*, row_number() OVER\n        (PARTITION BY auth_id ORDER BY event_ts DESC, decision_id DESC) AS decision_rank\n    FROM financial_rt.dwd_risk_decision_detail d\n) final_decision ON a.auth_id = final_decision.auth_id AND final_decision.decision_rank = 1",
+    "day": "a.business_date",
+    "numerator": "count(final_decision.decision_id)",
+    "unit": "ratio",
+    "dimensions": [
+      "channel",
+      "merchant_id"
+    ],
+    "denominator": "count(*)",
+    "date_is_snapshot": false,
+    "requires_maturity": false
+  },
+  "card.rule_alert_rate": {
+    "engine": "doris",
+    "source": "financial_rt.dwd_card_auth_detail a LEFT JOIN (SELECT DISTINCT auth_id FROM financial_rt.dwd_fraud_alert_detail WHERE rule_id IS NOT NULL) r ON a.auth_id = r.auth_id",
+    "day": "a.business_date",
+    "numerator": "count(r.auth_id)",
+    "unit": "ratio",
+    "dimensions": [
+      "channel",
+      "merchant_id"
+    ],
+    "denominator": "count(*)",
+    "date_is_snapshot": false,
+    "requires_maturity": false
+  }
+}

@@ -17,7 +17,9 @@ JOBS = (
     ("card_risk_windows", "card_risk_windows.py", [], ["rt_features.py"]),
     ("ato_cep", "ato_cep.py", ["--live"], []),
 )
-ACTIVE = {"CREATED", "INITIALIZING", "RUNNING", "RESTARTING", "RECONCILING"}
+COMPACT = ("platform_landing", "raw_landing.py", ["--live", "--compact"], ["cdc_landing.py"])
+LANDINGS = {job[0] for job in JOBS[:5]}
+ACTIVE = {"CANCELLING", "SCHEDULED", "CREATED", "INITIALIZING", "RUNNING", "RESTARTING", "RECONCILING"}
 ROOT = "/opt/flink/jobs"
 
 
@@ -29,13 +31,19 @@ def flink(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--job", action="append", choices=[job[0] for job in JOBS])
+    parser.add_argument("--compact", action="store_true", help="combine five landing streams on a clean start")
     options = parser.parse_args()
+    if options.compact and options.job:
+        parser.error("--compact starts the full topology and cannot select individual jobs")
+    jobs = (COMPACT, *JOBS[5:]) if options.compact else JOBS
     if not flink("taskmanagers")["taskmanagers"]:
         raise SystemExit("Flink has no registered TaskManager")
-    for name, entry, arguments, dependencies in JOBS:
+    for name, entry, arguments, dependencies in jobs:
         if options.job and name not in options.job:
             continue
         active = {job["name"].split()[0] for job in flink("jobs/overview")["jobs"] if job["state"] in ACTIVE}
+        if ((name == COMPACT[0] and active & LANDINGS) or (name in LANDINGS and COMPACT[0] in active)):
+            raise SystemExit("Conflicting landing topology. Drain old writers before switching.")
         if name in active:
             print(f"{name}: present", flush=True)
             continue

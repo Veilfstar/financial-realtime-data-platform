@@ -2,7 +2,6 @@
 
 import base64
 import hashlib
-import hmac
 import json
 import os
 import re
@@ -18,6 +17,8 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 import psycopg
+from psycopg_pool import ConnectionPool
+from identity import authenticated, operator
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 from psycopg import sql
@@ -26,7 +27,16 @@ from risk_rules import RulePolicy
 from psycopg.types.json import Jsonb
 
 @asynccontextmanager
-async def lifespan(_):
+async def lifespan(application):
+    with ConnectionPool(os.environ["CONTROL_DSN"], min_size=0, max_size=6, timeout=5,
+                        kwargs={"connect_timeout": 5}, check=ConnectionPool.check_connection) as pool:
+        application.state.pool = pool
+        async with workers():
+            yield
+
+
+@asynccontextmanager
+async def workers():
     schema = Path(__file__).with_name("schema")
     if not schema.is_dir():
         schema = Path(__file__).resolve().parents[1] / "schema"
@@ -39,7 +49,8 @@ async def lifespan(_):
             db.execute("DO $$ BEGIN CREATE ROLE financial_publisher LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
             db.execute(sql.SQL("ALTER ROLE financial_publisher PASSWORD {}").format(sql.Literal(password)))
             db.execute("GRANT USAGE ON SCHEMA control TO financial_publisher")
-            db.execute("GRANT SELECT, INSERT ON control.publish_record TO financial_publisher")
+            db.execute("GRANT SELECT, INSERT ON control.publish_record, control.snapshot_release TO financial_publisher")
+            db.execute("GRANT USAGE ON SEQUENCE control.snapshot_release_release_id_seq TO financial_publisher")
             db.execute("GRANT SELECT, INSERT, UPDATE ON control.quality_run TO financial_publisher")
             if db.execute("SELECT to_regclass('semantic.source_publication')").fetchone()[0]:
                 db.execute("GRANT USAGE ON SCHEMA semantic TO financial_publisher")
@@ -66,15 +77,15 @@ PIPELINES = {
                  "card_cdc_stage_generation",
                  "realtime_warehouse_health", "reconcile_realtime_daily", "publish_doris_dimensions",
                  "card_metrics_publish", "card_risk_to_gold",
-                 "loan_ingestion", "datahub_metadata", "metric_metadata", "risk_case_open_from_alerts",
+                 "loan_ingestion", "loan_snapshot", "clearing_ledger", "lakehouse_maintenance", "datahub_metadata", "metric_metadata", "risk_case_open_from_alerts",
                  "risk_case_feedback_to_gold", "feast_materialize", "drift_monitoring")
 }
-DATASETS = {"card-settlements": "dp2_silver_to_gold", "card-authorization": "card_event_to_silver",
+DATASETS = {"loan-snapshot": "loan_snapshot", "clearing": "clearing_ledger", "card-settlements": "dp2_silver_to_gold", "card-authorization": "card_event_to_silver",
             "card-risk": "card_risk_to_gold", "card-metrics": "card_metrics_publish", "loan-marts": "loan_ingestion"}
-PUBLICATIONS = {"card-settlements": "lakehouse://gold", "card-authorization": "lakehouse://card-authorization-facts",
+PUBLICATIONS = {"loan-snapshot": "lakehouse://loan-snapshot", "clearing": "lakehouse://clearing", "card-settlements": "lakehouse://gold", "card-authorization": "lakehouse://card-authorization-facts",
                 "card-risk": "lakehouse://card-risk-facts", "card-metrics": "financial://card/metrics/v1",
-                "loan-marts": "postgres://loan-warehouse/analytics/marts"}
-DATE_BACKFILLS = {"dp1_source_to_bronze", "dp2_bronze_to_silver", "dp2_silver_to_gold",
+                "loan-marts": "postgres://loan-warehouse/analytics/analytics/marts"}
+DATE_BACKFILLS = {"clearing_ledger", "dp1_source_to_bronze", "dp2_bronze_to_silver", "dp2_silver_to_gold",
                   "dp3_gold_to_features", "reconcile_realtime_daily"}
 QUALITY_TASK_PREFIXES = ("validate", "dbt_build", "build_authorization_fact", "compare_", "extract_and_build")
 NATIVE_ID = re.compile(r"[a-f0-9]{32}")
@@ -95,22 +106,9 @@ class CaseChange(BaseModel):
     reason_code: str | None = Field(default=None, pattern=r"^[A-Z][A-Z0-9_]{1,63}$")
 
 
-def authenticated(authorization: str | None = Header(None)):
-    for actor in ("operator", "reader"):
-        token = os.getenv(f"PLATFORM_{actor.upper()}_TOKEN", "")
-        if token and hmac.compare_digest(authorization or "", f"Bearer {token}"):
-            return actor
-    raise HTTPException(401, "Platform token required")
-
-
-def operator(actor=Depends(authenticated)):
-    if actor != "operator":
-        raise HTTPException(403, "Operator role required")
-    return actor
-
-
 def database():
-    return psycopg.connect(os.environ["CONTROL_DSN"], connect_timeout=5)
+    return app.state.pool.connection()
+
 
 
 def native(engine, path, method="GET", body=None, accept_conflict=False):
@@ -312,14 +310,27 @@ def freshness(dataset: str, _=Depends(authenticated)):
     with database() as db:
         publication = db.execute("""
             SELECT business_date,native_run_id,release,quality_run_id,source_versions,published_at
-            FROM control.publish_record WHERE rtrim(dataset, '/')=%s ORDER BY business_date DESC,published_at DESC LIMIT 1
-        """, (PUBLICATIONS[dataset],)).fetchone()
+            FROM control.publish_record WHERE rtrim(dataset, '/')=ANY(%s) ORDER BY business_date DESC,published_at DESC LIMIT 1
+        """, ([PUBLICATIONS[dataset]] + (["postgres://loan-warehouse/analytics/marts"] if dataset == "loan-marts" else []),)).fetchone()
     fields = ("business_date", "native_run_id", "release", "quality_run_id", "source_versions", "published_at")
     response = native("airflow", f"/dags/{pipeline}/dagRuns?state=success&limit=1&order_by=-end_date")
     latest = next(iter(response["dag_runs"]), None)
     return {"dataset": dataset, "pipeline": pipeline, "publication": dict(zip(fields, publication)) if publication else None,
             "last_success": ({field: latest[field] for field in ("dag_run_id", "end_date", "data_interval_end")}
                              if latest else None)}
+
+
+@app.get("/snapshots/{business_date}")
+def snapshot(business_date: date, release_id: int | None = None, _=Depends(authenticated)):
+    with database() as db:
+        row = db.execute("""
+            SELECT release_id, native_run_id, root_uri, versions, published_at
+            FROM control.snapshot_release WHERE business_date=%s AND (%s::bigint IS NULL OR release_id=%s)
+            ORDER BY release_id DESC LIMIT 1
+        """, (business_date, release_id, release_id)).fetchone()
+    if not row:
+        raise HTTPException(404, "No physical snapshot for this date")
+    return dict(zip(("release_id", "native_run_id", "root_uri", "versions", "published_at"), row))
 
 
 @app.get("/quality/runs")

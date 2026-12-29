@@ -74,7 +74,9 @@ def test_repayment_kpis_have_non_empty_subheaders():
 def test_repaying_borrowers_kpi_counts_distinct_client_hash():
     block = _chart_block("Repaying Borrowers KPI")
 
-    assert "COUNT(DISTINCT client_hash)" in block
+    from card_metrics_generated import BI
+    assert 'shared.BI["loan.client_hash_distinct"]' in block
+    assert BI["loan.client_hash_distinct"] == "COUNT(DISTINCT client_hash)"
 
 
 def test_par_kpis_filter_to_all_portfolio_rollup():

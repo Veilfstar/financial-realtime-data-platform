@@ -6,27 +6,35 @@ until this list is updated with it.
 
   python pipelines/airflow/check_dags.py pipelines/airflow/dags
 """
+import os
 import sys
 
 from airflow.models import DagBag
 
 EXPECTED = {
+    "clearing_ledger": {"apply_clearing", "publish_clearing"},
+    "loan_snapshot": {"replicate_marts", "publish_loan-snapshot"},
+    "lakehouse_maintenance": {"compact_delta"},
     "dp1_source_to_bronze": {
         "wait_for_export", "create_branch", "snapshot_core_banking", "ingest_exports", "ingest_stream_landing",
         "commit_branch", "validate_dp1.run_expectations", "validate_dp1.publish_results", "merge_to_main",
         "publish_bronze"},
     "dp2_bronze_to_silver": {
-        "build_silver", "validate_dp2_silver.run_expectations", "validate_dp2_silver.publish_results",
+        "build_silver", "validate_dp2_silver.freeze_versions", "validate_dp2_silver.run_expectations", "validate_dp2_silver.publish_results",
         "publish_silver"},
     "dp2_silver_to_gold": {
-        "dbt_build", "dbt_docs", "build_labels", "validate_dp2_gold.run_expectations",
+        "reference_source", "dbt_build", "dbt_docs", "build_labels", "validate_dp2_gold.freeze_versions", "validate_dp2_gold.run_expectations",
         "validate_dp2_gold.publish_results", "publish_gold"},
     "dp3_gold_to_features": {
-        "build_features", "validate_dp3.run_expectations", "validate_dp3.publish_results", "publish_features"},
+        "build_features", "validate_dp3.freeze_versions", "validate_dp3.run_expectations", "validate_dp3.publish_results", "publish_features"},
     "feast_materialize": {"materialize_incremental", "check_online"},
     "drift_monitoring": {"compute_drift", "decide", "trigger_retraining", "no_drift"},
     "datahub_metadata": {"core_banking", "kafka_topics", "dbt"},
 }
+
+
+if os.getenv("DP2_PHYSICAL_RELEASE", "false").lower() == "true":
+    EXPECTED["dp2_silver_to_gold"].update({"snapshot_token", "stage_release"})
 
 
 def main(folder: str) -> None:

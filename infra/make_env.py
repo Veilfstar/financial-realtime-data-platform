@@ -18,6 +18,7 @@ NEW_VALUE = {   # key -> how to make its value; keys added later are appended to
     "CORE_DB_PASSWORD": lambda: secrets.token_urlsafe(24),
     "S3_ACCESS_KEY": lambda: f"fraud{secrets.token_hex(6)}",
     "S3_SECRET_KEY": lambda: secrets.token_urlsafe(32),
+    "METADATA_ADMIN_PASSWORD": lambda: secrets.token_urlsafe(32),
     "METASTORE_DB_PASSWORD": lambda: secrets.token_urlsafe(24),   # P3: Hive Metastore backend
     "AIRFLOW_DB_PASSWORD": lambda: secrets.token_urlsafe(24),     # P7: Airflow metadata database
     "AIRFLOW_FERNET_KEY": lambda: base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),   # encrypts connections

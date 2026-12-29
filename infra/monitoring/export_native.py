@@ -3,7 +3,8 @@
 import base64
 import json
 import os
-from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Lock, Thread
+from time import monotonic
 from contextlib import closing
 from datetime import datetime, timezone
 from urllib.request import Request, urlopen
@@ -142,23 +143,54 @@ def spark():
 
 
 class NativeCollector:
+    """One bounded worker per backend. Scrapes only read published snapshots."""
+
+    def __init__(self, checks=None, interval=30):
+        self.checks = checks or {"flink": flink, "kafka": kafka, "doris": doris,
+                                 "postgres": postgres, "airflow": airflow, "spark": spark}
+        self.interval = interval
+        self.lock = Lock()
+        self.snapshots = {}
+        self.stop = Event()
+
+    def refresh(self, name):
+        try:
+            values = tuple(self.checks[name]())
+            success = True
+        except Exception:
+            values, success = (), False
+        with self.lock:
+            self.snapshots[name] = (monotonic(), success, values)
+
+    def poll(self, name):
+        while not self.stop.is_set():
+            self.refresh(name)
+            self.stop.wait(self.interval)
+
+    def start(self):
+        for name in self.checks:
+            Thread(target=self.poll, args=(name,), daemon=True).start()
+
     def collect(self):
-        checks = {"flink": flink, "kafka": kafka, "doris": doris, "postgres": postgres, "airflow": airflow, "spark": spark}
-        states = []
-        with ThreadPoolExecutor(max_workers=len(checks)) as executor:
-            futures = {name: executor.submit(check) for name, check in checks.items()}
-            for name, future in futures.items():
-                try:
-                    yield from future.result()
-                    states.append(((name,), 1))
-                except Exception:
-                    states.append(((name,), 0))
-        yield gauge("collector_success", "Native operational collection succeeded", ["component"], states)
+        with self.lock:
+            snapshots = self.snapshots.copy()
+        now = monotonic()
+        states, ages = [], []
+        for name in self.checks:
+            stamp, ok, values = snapshots.get(name, (None, False, ()))
+            if stamp is not None:
+                ages.append(((name,), now - stamp))
+                ok = ok and now - stamp <= 3 * self.interval
+            states.append(((name,), int(ok)))
+            if ok:
+                yield from values
+        yield gauge("collector_snapshot_age_seconds", "Seconds since last completed poll", ["component"], ages)
+        yield gauge("collector_success", "Fresh successful native poll", ["component"], states)
 
 
 if __name__ == "__main__":
-    from threading import Event
-
-    REGISTRY.register(NativeCollector())
+    collector = NativeCollector(interval=max(5, int(os.getenv("NATIVE_POLL_SECONDS", "30"))))
+    REGISTRY.register(collector)
+    collector.start()
     start_http_server(9108)
-    Event().wait()
+    collector.stop.wait()

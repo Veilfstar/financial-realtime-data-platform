@@ -9,7 +9,7 @@ from common import DEFAULT_ARGS, RELEASE_TAG, Published, publish
 from loan_runner_tasks import execute_runner
 from datahub_support import DATAHUB, ENV, RECIPES
 
-LOAN_MARTS = Published("postgres://loan-warehouse/analytics/marts")
+LOAN_MARTS = Published("postgres://loan-warehouse/analytics/analytics/marts")
 
 
 with DAG("loan_ingestion", schedule="@daily", start_date=datetime(2026, 10, 1), catchup=False, max_active_runs=1,

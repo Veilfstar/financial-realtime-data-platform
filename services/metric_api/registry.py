@@ -12,6 +12,7 @@ import psycopg
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
+from runtime import registry_pool
 from catalog import CATALOG, Metric
 
 
@@ -63,7 +64,7 @@ def select_metrics(metric_id=None, version=None):
         if version is not None:
             query += " AND d.version = %s"
             params.append(version)
-    with psycopg.connect(dsn, connect_timeout=5, options="-c statement_timeout=5000") as db:
+    with registry_pool(dsn).connection() as db:
         rows = db.execute(query + " ORDER BY d.metric_id", params).fetchall()
     entries = []
     for key, number, owner, definition, digest in rows:
@@ -78,7 +79,7 @@ def source_publications(metric_id, start, end):
     dsn = os.getenv("METRIC_REGISTRY_DSN")
     if not dsn:
         return {}
-    with psycopg.connect(dsn, connect_timeout=5, options="-c statement_timeout=5000") as db:
+    with registry_pool(dsn).connection() as db:
         rows = db.execute("""
             SELECT business_date, source_version, published_at FROM semantic.source_publication
             WHERE metric_id = %s AND business_date BETWEEN %s AND %s

@@ -1,6 +1,6 @@
 """Authenticated, allowlisted queries over the card and loan metric catalog."""
 
-import hmac
+from runtime import authorized as authorize, cache_key, cached
 import json
 import logging
 import os
@@ -18,6 +18,7 @@ from fastapi import FastAPI, Header, HTTPException, Query, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Histogram, generate_latest
 from pydantic import BaseModel, ConfigDict, Field
 
+from publication import plan
 from catalog import query
 from registry import physical_inputs, select_metrics, source_publications
 
@@ -54,6 +55,7 @@ class MetricQuery(BaseModel):
     currency: str | None = Field(default=None, max_length=3)
     dimensions: list[str] = Field(default_factory=list, max_length=8)
     filters: dict[str, str | int | bool] = Field(default_factory=dict, max_length=8)
+    allow_provisional: bool = False
     source_versions: dict[str, Annotated[int, Field(ge=0)]] = Field(default_factory=dict, max_length=16)
 
 
@@ -88,11 +90,6 @@ def connection(engine):
                                user="financial_reader",
                                password=os.environ["DORIS_READER_PASSWORD"], connect_timeout=5, read_timeout=30)
     return psycopg.connect(os.environ["LOAN_READ_DSN"], connect_timeout=5, options="-c statement_timeout=30000")
-
-
-def authorize(header, domain):
-    expected = os.getenv(f"{domain.upper()}_METRIC_TOKEN", "")
-    return bool(expected and hmac.compare_digest(header or "", f"Bearer {expected}"))
 
 
 def pin_delta_query(cursor, statement, metric, requested):
@@ -140,9 +137,9 @@ def execute_query(request: MetricQuery, authorization: str | None = Header(None)
 @app.get("/v1/metrics/{metric_id}")
 def execute(metric_id: str, start: date, end: date, dimension: str | None = None, as_of: date | None = None,
             currency: str | None = Query(default=None, max_length=3), authorization: str | None = Header(None),
-            version: int | None = Query(default=None, ge=1)):
+            allow_provisional: bool = False, version: int | None = Query(default=None, ge=1)):
     return execute_metric(MetricQuery(metric_id=metric_id, start=start, end=end, as_of=as_of,
-                                      currency=currency, version=version), authorization, dimension=dimension)
+                                      currency=currency, version=version, allow_provisional=allow_provisional), authorization, dimension=dimension)
 
 
 def execute_metric(request, authorization, dimension=None):
@@ -161,29 +158,49 @@ def execute_metric(request, authorization, dimension=None):
         raise HTTPException(404, "Unknown metric or version")
     entry = entries[0]
     metric = entry.metric
-    if request.source_versions:
-        inputs = {f"delta.{table}" for _, table in physical_inputs(metric)} if metric.engine == "trino" else set()
-        if set(request.source_versions) != inputs:
-            raise HTTPException(422, "Replay requires the complete registered Delta source-version set")
+    inputs = {f"delta.{table}" for _, table in physical_inputs(metric)} if metric.engine == "trino" else set()
+    if request.source_versions and set(request.source_versions) != inputs:
+        raise HTTPException(422, "Replay requires the complete registered Delta source-version set")
     tenant, source = os.getenv("LOAN_TENANT_ID"), os.getenv("LOAN_SOURCE_ID")
+    def build(first, last):
+        return query(metric_id, first, last, dimension, as_of, (tenant, source) if tenant and source else None,
+                     currency, definition=metric, dimensions=request.dimensions, filters_by_dimension=request.filters)
+
     try:
-        sql, args = query(metric_id, start, end, dimension, as_of, (tenant, source) if tenant and source else None,
-                          currency, definition=metric, dimensions=request.dimensions,
-                          filters_by_dimension=request.filters)
+        original = build(start, end)
     except ValueError as err:
         raise HTTPException(422, str(err)) from err
     try:
-        source_versions = {}
+        publications = source_publications(metric_id, start, end) if metric.engine == "trino" else {}
+        key = None
         if metric.engine == "quality":
             points = quality_points(metric.source, start, end)
         else:
-            with closing(connection(metric.engine)) as backend, closing(backend.cursor()) as cursor:
-                if metric.engine == "trino":
-                    sql, source_versions = pin_delta_query(cursor, sql, metric, request.source_versions)
-                cursor.execute(sql, args)
-                headers = [field[0] for field in cursor.description]
-                points = [dict(zip(headers, row)) for row in cursor.fetchmany(10001)]
-        publications = source_publications(metric_id, start, end)
+            ranges = [(start, end, {})]
+            if metric.engine == "trino":
+                try:
+                    ranges = plan(start, end, inputs, publications, request.source_versions, request.allow_provisional)
+                except ValueError as err:
+                    raise HTTPException(409, str(err)) from err
+                key = cache_key(entry, request, dimension, publications)
+                hit = cached(key)
+                if hit is not None:
+                    return hit
+            points = []
+            with closing(connection(metric.engine)) as backend:
+                for first, last, versions in ranges:
+                    sql, args = original if (first, last) == (start, end) else build(first, last)
+                    with closing(backend.cursor()) as cursor:
+                        if metric.engine == "trino":
+                            sql, versions = pin_delta_query(cursor, sql, metric, versions)
+                        cursor.execute(sql, args)
+                        headers = [field[0] for field in cursor.description]
+                        for row in cursor.fetchmany(10001 - len(points)):
+                            points.append(dict(zip(headers, row), source_version=versions or None))
+                    if len(points) > 10000:
+                        break
+    except HTTPException:
+        raise
     except Exception as err:
         log.warning("Backend query failed for %s (%s)", metric_id, type(err).__name__)
         raise HTTPException(503, "Metric backend unavailable") from err
@@ -196,7 +213,7 @@ def execute_metric(request, authorization, dimension=None):
             value = Decimal(str(numerator)) / Decimal(str(denominator))
         point["value"] = value
         publication = publications.get(point["business_date"])
-        point.setdefault("source_version", source_versions or None)
+        source_versions = point.get("source_version")
         if loaded_at := point.pop("source_loaded_at", None):
             point["source_version"] = {metric.source: loaded_at.isoformat()}
         published = bool(publication and source_versions and json.loads(publication[0]) == source_versions)
@@ -204,9 +221,13 @@ def execute_metric(request, authorization, dimension=None):
         point["is_provisional"] = not published
         point["null_reason"] = ("missing_numerator" if numerator is None else "zero_denominator" if denominator == 0
                                 else "missing_denominator") if value is None else None
-        for key, item in point.items():
+        for field, item in point.items():
             if isinstance(item, Decimal):
-                point[key] = str(item)
-    return {"id": metric_id, "version": entry.version, "unit": metric.unit, "as_of": as_of, "currency": currency,
+                point[field] = str(item)
+    result = {"id": metric_id, "version": entry.version, "unit": metric.unit, "as_of": as_of, "currency": currency,
             "definition_hash": entry.checksum, "grain": ["business_date", *([dimension] if dimension else request.dimensions)],
             "points": points}
+    if key:
+        from fastapi.encoders import jsonable_encoder
+        cached(key, jsonable_encoder(result))
+    return result

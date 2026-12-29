@@ -52,3 +52,5 @@ infra/.certs/
 # Windows thumbnails / folder settings
 Thumbs.db
 desktop.ini
+
+/infra/compose.compact.generated.yaml

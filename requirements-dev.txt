@@ -1,0 +1,5 @@
+-r requirements.txt
+-r services/metric_api/requirements.txt
+pytest
+jsonschema
+pg8000==1.31.6

@@ -17,64 +17,18 @@ class Metric:
     requires_maturity: bool = False
 
 
-def settled(expression, unit):
-    return Metric("trino", "delta.gold.fact_transaction", "CAST(txn_ts AS DATE)", expression, unit,
-                  ("channel", "merchant_id"))
+def load_metrics():
+    import json
+    from pathlib import Path
+
+    definitions = json.loads(Path(__file__).with_name("metrics.json").read_text(encoding="utf8"))
+    for item in definitions.values():
+        item["dimensions"] = tuple(item["dimensions"])
+    return {name: Metric(**item) for name, item in definitions.items()}
 
 
-def auth(expression, unit):
-    return Metric("doris", "financial_rt.dwd_card_auth_detail", "business_date", expression, unit,
-                  ("channel", "merchant_id"))
-
-
-def loan(source, day, numerator, denominator, snapshot=False):
-    return Metric("loan", f"analytics.{source}", day, numerator, "ratio", ("office_id", "product_id"),
-                  denominator, date_is_snapshot=snapshot)
-
-
-CATALOG = {
-    "card.dp1_quality_pass_rate": Metric("quality", "_validation/dp1", "business_date", "passed_expectations", "ratio",
-                                       (), "total_expectations"),
-    "card.settled_count": settled("count(*)", "count"),
-    "card.settled_amount": settled("sum(amount_vnd)", "VND"),
-    "card.active_settled_cards": settled("count(DISTINCT card_id)", "count"),
-    "card.authorization_count": auth("count(*)", "count"),
-    "card.authorization_amount": auth("sum(amount_vnd)", "VND"),
-    "card.active_authorized_cards": auth("count(DISTINCT card_id)", "count"),
-    "card.mature_fraud_rate": Metric(
-        "trino", "delta.gold.fact_transaction t LEFT JOIN delta.gold.label_transaction l USING(transaction_id)",
-        "CAST(t.txn_ts AS DATE)", "sum(CASE WHEN l.is_fraud AND CAST(l.fraud_reported_ts AS DATE) <= {as_of} THEN 1 ELSE 0 END)",
-        "ratio", ("channel", "merchant_id"), "count(*)", requires_maturity=True),
-    "card.mature_fraud_amount": Metric(
-        "trino", "delta.gold.fact_transaction t LEFT JOIN delta.gold.label_transaction l USING(transaction_id)",
-        "CAST(t.txn_ts AS DATE)", "sum(CASE WHEN l.is_fraud AND CAST(l.fraud_reported_ts AS DATE) <= {as_of} THEN t.amount_vnd ELSE 0 END)",
-        "VND", ("channel", "merchant_id"), requires_maturity=True),
-    "loan.par_30_ratio": loan("mart_portfolio_health", "snapshot_date", "sum(par_outstanding_amount)",
-                              "sum(gross_loan_portfolio)", True),
-    "loan.npa_ratio": loan("mart_portfolio_health", "snapshot_date", "sum(npa_outstanding_amount)",
-                           "sum(gross_loan_portfolio)", True),
-    "loan.collection_efficiency_ratio": loan("mart_repayment_behavior", "reporting_date",
-                                             "sum(actual_collected_amount)", "sum(contractually_due_amount)"),
-}
-
-DECISIONS = """(
-    SELECT d.*, row_number() OVER
-        (PARTITION BY auth_id ORDER BY event_ts DESC, decision_id DESC) AS decision_rank
-    FROM financial_rt.dwd_risk_decision_detail d
-) final_decision"""
-for outcome in ("approve", "step_up", "decline"):
-    CATALOG[f"card.strategy_{outcome}_rate"] = Metric(
-        "doris", DECISIONS, "business_date", f"sum(CASE WHEN decision = '{outcome}' THEN 1 ELSE 0 END)", "ratio",
-        ("strategy_version",), "count(*)")
-CATALOG["card.scoring_coverage"] = Metric(
-    "doris", f"financial_rt.dwd_card_auth_detail a LEFT JOIN {DECISIONS} ON a.auth_id = final_decision.auth_id "
-             "AND final_decision.decision_rank = 1",
-    "a.business_date", "count(final_decision.decision_id)", "ratio", ("channel", "merchant_id"), "count(*)")
-CATALOG["card.rule_alert_rate"] = Metric(
-    "doris", "financial_rt.dwd_card_auth_detail a LEFT JOIN "
-             "(SELECT DISTINCT auth_id FROM financial_rt.dwd_fraud_alert_detail WHERE rule_id IS NOT NULL) r "
-             "ON a.auth_id = r.auth_id",
-    "a.business_date", "count(r.auth_id)", "ratio", ("channel", "merchant_id"), "count(*)")
+CATALOG = load_metrics()
+DECISIONS = CATALOG["card.strategy_approve_rate"].source
 
 
 def query(metric_id: str, start: date, end: date, dimension: str | None = None, as_of: date | None = None,

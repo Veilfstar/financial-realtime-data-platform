@@ -11,8 +11,22 @@ from airflow.decorators import task
 from airflow.exceptions import AirflowException
 from airflow.operators.python import get_current_context
 
+def verify_registry(domain):
+    with open("/opt/bi-definitions.json", encoding="utf8") as file:
+        expected = {k: v for k, v in json.load(file).items() if k.startswith(domain + ".")}
+    request = Request("http://metric-api:8000/v1/metrics",
+                      headers={"Authorization": f"Bearer {os.environ[domain.upper() + '_METRIC_TOKEN']}"})
+    with urlopen(request, timeout=15) as response:
+        active = {m["id"]: m["definition_hash"] for m in json.load(response)}
+    changed = sorted(k for k, v in expected.items() if active.get(k) != v)
+    if not expected or changed:
+        raise AirflowException(f"BI definition mismatch for {domain}: {changed}")
+
+
 @task(execution_timeout=timedelta(hours=3))
 def execute_runner(host, job_mode=None):
+    if job_mode in {"refresh", "card_refresh"} and os.getenv("BI_VERIFY_REGISTRY", "false").lower() == "true":
+        verify_registry("loan" if job_mode == "refresh" else "card")
     context = get_current_context()
     dag_run, ti = context["dag_run"], context["ti"]
     mode = (dag_run.conf or {}).get("mode", "incremental")

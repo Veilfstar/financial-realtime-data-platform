@@ -88,3 +88,11 @@ models:
       - name: date_key
         data_tests:
           - relationships: {arguments: {to: ref('dim_date'), field: date_key}}
+
+  - name: settlement_review
+    description: Review-only settlement exceptions, including reversals and ambiguous authorizations.
+    columns:
+      - name: transaction_id
+        data_tests: [unique, not_null]
+      - name: review_status
+        data_tests: [not_null]

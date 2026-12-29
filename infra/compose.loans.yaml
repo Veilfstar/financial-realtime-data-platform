@@ -6,6 +6,8 @@ services:
       LOAN_READ_DSN: ${LOAN_READ_DSN:-}
     volumes:
       - ../extensions/loan-analytics/dbt/target:/opt/airflow/loan-dbt-artifacts:ro
+  spark-worker:
+    networks: [default, platform-loans]
   metric-api:
     networks: [default, platform-loans]
   trino:

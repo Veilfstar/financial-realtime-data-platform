@@ -40,6 +40,8 @@ services:
     depends_on:
       control-db: {condition: service_healthy}
     environment:
+      CONTROL_JWT_PUBLIC_KEY: ${CONTROL_JWT_PUBLIC_KEY:-}
+      CONTROL_JWT_ISSUER: ${CONTROL_JWT_ISSUER:-}
       CONTROL_DSN: postgresql://financial_control:${CONTROL_DB_PASSWORD:-}@control-db:5432/financial_control
       CONTROL_PUBLISHER_PASSWORD: ${CONTROL_PUBLISHER_PASSWORD:-}
       FBI_SRC_RISK_CASE_PASSWORD: ${FBI_SRC_RISK_CASE_PASSWORD:-}
@@ -88,6 +90,9 @@ services:
       LOAN_READ_DSN: ${LOAN_READ_DSN:-}
       LOAN_TENANT_ID: ${LOAN_TENANT_ID:-}
       LOAN_SOURCE_ID: ${LOAN_SOURCE_ID:-}
+      METRIC_REDIS_URL: ${METRIC_REDIS_URL:-}
+      METRIC_JWT_ISSUER: ${METRIC_JWT_ISSUER:-}
+      METRIC_JWT_PUBLIC_KEY: ${METRIC_JWT_PUBLIC_KEY:-}
       METRIC_REGISTRY_DSN: postgresql://financial_metric_reader:${METRIC_REGISTRY_READER_PASSWORD:-}@control-db:5432/financial_control
       AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
       AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
@@ -182,6 +187,8 @@ services:
 
   airflow-scheduler:
     environment:
+      BI_VERIFY_REGISTRY: ${BI_VERIFY_REGISTRY:-false}
+      DP2_PHYSICAL_RELEASE: ${DP2_PHYSICAL_RELEASE:-false}
       CONTROL_PUBLICATION_ENABLED: ${CONTROL_PUBLICATION_ENABLED:-false}
       CONTROL_PUBLISH_DSN: postgresql://financial_publisher:${CONTROL_PUBLISHER_PASSWORD:-}@control-db:5432/financial_control
       CARD_METRIC_TOKEN: ${CARD_METRIC_TOKEN:-}
@@ -191,6 +198,7 @@ services:
       DORIS_READER_PASSWORD: ${DORIS_READER_PASSWORD:-}
     volumes:
       - ../contracts:/opt/financial-contracts:ro
+      - ../extensions/loan-analytics/docker/superset/card_metrics_generated.json:/opt/bi-definitions.json:ro
 
 volumes:
   control_data:

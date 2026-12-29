@@ -11,6 +11,7 @@ from urllib.request import urlopen
 HOST = "flink-jobmanager:8081"
 JOB_ROOT = "/opt/flink/jobs/"
 JOBS = {
+    "platform_landing": ("raw_landing.py", ["--live", "--compact"]),
     "raw_landing": ("raw_landing.py", ["--live"]),
     "raw_app_landing": ("raw_landing.py", ["--live", "--stream", "app_events"]),
     "warehouse_events": ("warehouse_events.py", []),
@@ -52,12 +53,16 @@ class Restore(BaseHTTPRequestHandler):
         except (KeyError, TypeError, ValueError):
             return self.respond(422, {"error": "invalid job or savepoint"})
         try:
+            separate = {"raw_landing", "raw_app_landing", "card_cdc_landing", "risk_event_landing", "case_event_landing"}
+            conflicts = separate if job == "platform_landing" else ({"platform_landing"} if job in separate else set())
             with urlopen(f"http://{HOST}/jobs/overview", timeout=8) as response:
                 for row in json.load(response)["jobs"]:
+                    if row["name"].split()[0] in conflicts and row["state"] in ACTIVE:
+                        return self.respond(409, {"error": "conflicting landing topology"})
                     if row["name"].split()[0] == job and row["state"] in ACTIVE:
                         return self.respond(200, {"job_id": row["jid"], "already_active": True})
             script, args = JOBS[job]
-            imports = {"card_rule_job": ["rt_features.py", "risk_rules.py"],
+            imports = {"platform_landing": ["cdc_landing.py"], "card_rule_job": ["rt_features.py", "risk_rules.py"],
                        "card_risk_windows": ["rt_features.py"]}
             dependencies = ["-pyfs", ",".join(JOB_ROOT + name for name in imports[job])] if job in imports else []
             status = subprocess.run(

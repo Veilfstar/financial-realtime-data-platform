@@ -17,7 +17,7 @@ from airflow.models import Variable
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.apache.spark.operators.spark_submit import SparkSubmitOperator
 from airflow.utils.task_group import TaskGroup
-from control_publication import record_publication, record_quality
+from control_publication import delta_versions, record_publication, record_quality
 
 # Which code runs (pipelines/airflow/Jenkinsfile). A release is a copy of the batch code (DAGs, Spark jobs, dbt, the
 # ml/ code the Layer 2 DAGs run) at one commit in /opt/release/<sha>/. Airflow reads it through the symlink
@@ -78,7 +78,11 @@ def publish(zone: Published):
             bronze_commit = ti.xcom_pull(task_ids="merge_to_main")
             if not bronze_commit:
                 bronze_commit = lakefs("GET", "/branches/main").get("commit_id")
-        versions = record_publication(zone.uri, day, RELEASE, dag_run, bronze_commit=bronze_commit)
+        suite = CHECKED_ZONES.get(zone.uri.rstrip("/"))
+        checked = ti.xcom_pull(task_ids=f"validate_{suite}.freeze_versions") if suite else None
+        staged = ti.xcom_pull(task_ids="snapshot_token") if zone == GOLD else None
+        versions = record_publication(zone.uri, day, RELEASE, dag_run, bronze_commit=bronze_commit,
+                                      checked=checked, staged=staged)
         outlet_events[zone].extra = {"ds": day, "release": RELEASE, "source_versions": versions}
         return day
     return announce(DAY)
@@ -194,12 +198,26 @@ def publish_results(suite: str, day: str | None = None, ds: str | None = None, r
     return f"s3://{Variable.get('lakehouse_bucket')}/{key}"
 
 
+CHECKED_ZONES = {"lakehouse://silver": "dp2_silver", "lakehouse://gold": "dp2_gold",
+                 "lakehouse://features": "dp3"}
+
+
+@task
+def freeze_versions(dataset):
+    if os.getenv("CONTROL_PUBLICATION_ENABLED", "false").lower() == "true":
+        return delta_versions(dataset)
+    return {}
+
+
 def validate(suite: str, args: list[str] | None = None) -> TaskGroup:
     """Validate stage: GE expectations run in Spark (pipelines/spark/validate.py), then the results are published and gate
     the pipeline. The publish step is separate so the results are recorded even when the data is bad."""
     with TaskGroup(f"validate_{suite}") as group:
         run = spark_job("run_expectations", "validate.py", ["--suite", suite, "--ds", DAY, *(args or [])],
                         conf={"spark.pyspark.driver.python": GE_PYTHON})
+        for dataset, name in CHECKED_ZONES.items():
+            if name == suite:
+                freeze_versions(dataset) >> run
         run >> publish_results(suite, DAY)
     return group
 

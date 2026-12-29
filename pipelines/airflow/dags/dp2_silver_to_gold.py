@@ -12,7 +12,9 @@ own `ds` and reads the last committed Delta version of silver.
 | `validate_dp2_gold` | GE on the fact rows of this export, `dim_customer`, and the labels written as of the business day |
 | `publish_gold` | Publishes a checked version of the `lakehouse://gold` dataset for downstream consumers |
 """
+import os
 from datetime import datetime
+from control_publication import release_token
 
 from airflow import DAG
 from airflow.decorators import task
@@ -50,4 +52,17 @@ with DAG("dp2_silver_to_gold", schedule=[SILVER], start_date=datetime(2026, 10, 
     labels = spark_job("build_labels", "build_labels.py", ["--as-of", DAY], env=CORE_DB_ENV)
 
     reference_source() >> dbt_build >> dbt_docs
-    [dbt_build, labels] >> validate("dp2_gold") >> publish(GOLD)
+    checked = validate("dp2_gold")
+    [dbt_build, labels] >> checked
+    if os.getenv("DP2_PHYSICAL_RELEASE", "false").lower() == "true":
+        @task
+        def snapshot_token(*, ti=None, dag_run=None):
+            return release_token(dag_run.run_id, ti.xcom_pull(task_ids="validate_dp2_gold.freeze_versions"))
+
+        stage = spark_job("stage_release", "stage_release.py", [
+            "{{ ti.xcom_pull(task_ids='snapshot_token') }}",
+            "{{ ti.xcom_pull(task_ids='validate_dp2_gold.freeze_versions') | tojson }}",
+        ])
+        checked >> snapshot_token() >> stage >> publish(GOLD)
+    else:
+        checked >> publish(GOLD)

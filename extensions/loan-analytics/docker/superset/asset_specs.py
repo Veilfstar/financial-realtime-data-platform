@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+import card_metrics_generated as shared
+
 import json
 from typing import Any, Protocol
 
@@ -202,18 +204,18 @@ REPAYMENT_COLUMNS: list[dict] = [
 DELINQUENCY_METRICS: list[dict] = [
     {
         "metric_name": "par_30_ratio_metric",
-        "expression": "SUM(par_30_amount) / NULLIF(SUM(total_portfolio_amount), 0)",
+        "expression": shared.BI["loan.par_30_amount_total_portfolio_amount_ratio"],
     },
     {
         "metric_name": "par_60_ratio_metric",
-        "expression": "SUM(par_60_amount) / NULLIF(SUM(total_portfolio_amount), 0)",
+        "expression": shared.BI["loan.par_60_amount_total_portfolio_amount_ratio"],
     },
     {
         "metric_name": "par_90_ratio_metric",
-        "expression": "SUM(par_90_amount) / NULLIF(SUM(total_portfolio_amount), 0)",
+        "expression": shared.BI["loan.par_90_amount_total_portfolio_amount_ratio"],
     },
     {
         "metric_name": "npa_ratio_metric",
-        "expression": "SUM(npa_amount) / NULLIF(SUM(total_portfolio_amount), 0)",
+        "expression": shared.BI["loan.npa_amount_total_portfolio_amount_ratio"],
     },
 ]

@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+import card_metrics_generated as shared
+
 import json
 import os
 from pathlib import Path
@@ -246,29 +248,29 @@ def create_delinquency_assets(owner, database: Database) -> None:
 
     charts = [
         ensure_chart("PAR 30 KPI", "big_number_total", lat_ds, {
-            "metric": adhoc_metric("PAR 30 %", "(SUM(par_30_amount)*100)/NULLIF(SUM(total_portfolio_amount),0)"),
-            "metrics": [adhoc_metric("PAR 30 %", "(SUM(par_30_amount)*100)/NULLIF(SUM(total_portfolio_amount),0)")],
+            "metric": adhoc_metric("PAR 30 %", shared.BI["loan.par_30_amount_total_portfolio_amount_pct"]),
+            "metrics": [adhoc_metric("PAR 30 %", shared.BI["loan.par_30_amount_total_portfolio_amount_pct"])],
             "adhoc_filters": [ap],
             "number_format": ",.2f%",
             "subheader": "% of portfolio overdue > 30 days",
         }, owner),
         ensure_chart("PAR 60 KPI", "big_number_total", lat_ds, {
-            "metric": adhoc_metric("PAR 60 %", "(SUM(par_60_amount)*100)/NULLIF(SUM(total_portfolio_amount),0)"),
-            "metrics": [adhoc_metric("PAR 60 %", "(SUM(par_60_amount)*100)/NULLIF(SUM(total_portfolio_amount),0)")],
+            "metric": adhoc_metric("PAR 60 %", shared.BI["loan.par_60_amount_total_portfolio_amount_pct"]),
+            "metrics": [adhoc_metric("PAR 60 %", shared.BI["loan.par_60_amount_total_portfolio_amount_pct"])],
             "adhoc_filters": [ap],
             "number_format": ",.2f%",
             "subheader": "% of portfolio overdue > 60 days",
         }, owner),
         ensure_chart("PAR 90 KPI", "big_number_total", lat_ds, {
-            "metric": adhoc_metric("PAR 90 %", "(SUM(par_90_amount)*100)/NULLIF(SUM(total_portfolio_amount),0)"),
-            "metrics": [adhoc_metric("PAR 90 %", "(SUM(par_90_amount)*100)/NULLIF(SUM(total_portfolio_amount),0)")],
+            "metric": adhoc_metric("PAR 90 %", shared.BI["loan.par_90_amount_total_portfolio_amount_pct"]),
+            "metrics": [adhoc_metric("PAR 90 %", shared.BI["loan.par_90_amount_total_portfolio_amount_pct"])],
             "adhoc_filters": [ap],
             "number_format": ",.2f%",
             "subheader": "% of portfolio overdue > 90 days",
         }, owner),
         ensure_chart("NPA Exposure KPI", "big_number_total", lat_ds, {
-            "metric": adhoc_metric("NPA Amount ($)", "SUM(npa_amount)"),
-            "metrics": [adhoc_metric("NPA Amount ($)", "SUM(npa_amount)")],
+            "metric": adhoc_metric("NPA Amount ($)", shared.BI["loan.npa_amount"]),
+            "metrics": [adhoc_metric("NPA Amount ($)", shared.BI["loan.npa_amount"])],
             "adhoc_filters": [ap],
             "number_format": "$,.0f",
             "subheader": "Outstanding principal in non-performing loans",
@@ -277,9 +279,9 @@ def create_delinquency_assets(owner, database: Database) -> None:
             "granularity_sqla": "snapshot_date",
             "time_grain_sqla": "P1D",
             "metrics": [
-                adhoc_metric("PAR 30", "SUM(par_30_amount)/NULLIF(SUM(total_portfolio_amount),0)"),
-                adhoc_metric("PAR 60", "SUM(par_60_amount)/NULLIF(SUM(total_portfolio_amount),0)"),
-                adhoc_metric("PAR 90", "SUM(par_90_amount)/NULLIF(SUM(total_portfolio_amount),0)"),
+                adhoc_metric("PAR 30", shared.BI["loan.par_30_amount_total_portfolio_amount_ratio"]),
+                adhoc_metric("PAR 60", shared.BI["loan.par_60_amount_total_portfolio_amount_ratio"]),
+                adhoc_metric("PAR 90", shared.BI["loan.par_90_amount_total_portfolio_amount_ratio"]),
             ],
             "adhoc_filters": [ap],
             "row_limit": 5000,
@@ -293,9 +295,9 @@ def create_delinquency_assets(owner, database: Database) -> None:
             "granularity_sqla": "snapshot_date",
             "time_grain_sqla": "P1D",
             "metrics": [
-                adhoc_metric("PAR 30 Amt", "SUM(par_30_amount)"),
-                adhoc_metric("PAR 60 Amt", "SUM(par_60_amount)"),
-                adhoc_metric("PAR 90 Amt", "SUM(par_90_amount)"),
+                adhoc_metric("PAR 30 Amt", shared.BI["loan.par_30_amount"]),
+                adhoc_metric("PAR 60 Amt", shared.BI["loan.par_60_amount"]),
+                adhoc_metric("PAR 90 Amt", shared.BI["loan.par_90_amount"]),
             ],
             "adhoc_filters": [ap],
             "row_limit": 5000,
@@ -307,7 +309,7 @@ def create_delinquency_assets(owner, database: Database) -> None:
         }, owner),
         ensure_chart("Outstanding Principal by Delinquency Band", "dist_bar", lat_ds, {
             "groupby": ["standard_par_band"],
-            "metrics": [adhoc_metric("Outstanding Principal", "SUM(bucket_outstanding_amount)")],
+            "metrics": [adhoc_metric("Outstanding Principal", shared.BI["loan.bucket_outstanding_amount"])],
             "adhoc_filters": [np],
             "y_axis_format": "$,.0f",
             "bar_stacked": False,
@@ -319,7 +321,7 @@ def create_delinquency_assets(owner, database: Database) -> None:
         }, owner),
         ensure_chart("Loan Count by Delinquency Band", "dist_bar", lat_ds, {
             "groupby": ["standard_par_band"],
-            "metrics": [adhoc_metric("Loan Count", "SUM(bucket_loan_count)")],
+            "metrics": [adhoc_metric("Loan Count", shared.BI["loan.bucket_loan_count"])],
             "adhoc_filters": [np],
             "y_axis_format": ",d",
             "bar_stacked": False,
@@ -332,10 +334,10 @@ def create_delinquency_assets(owner, database: Database) -> None:
         ensure_chart("PAR by Branch", "dist_bar", lat_ds, {
             "groupby": ["office_name"],
             "metrics": [
-                adhoc_metric("Watch-list", "SUM(watch_list_amount)/NULLIF(SUM(total_portfolio_amount),0)"),
-                adhoc_metric("PAR 30", "SUM(par_30_amount)/NULLIF(SUM(total_portfolio_amount),0)"),
-                adhoc_metric("PAR 60", "SUM(par_60_amount)/NULLIF(SUM(total_portfolio_amount),0)"),
-                adhoc_metric("PAR 90", "SUM(par_90_amount)/NULLIF(SUM(total_portfolio_amount),0)"),
+                adhoc_metric("Watch-list", shared.BI["loan.watch_list_amount_total_portfolio_amount_ratio"]),
+                adhoc_metric("PAR 30", shared.BI["loan.par_30_amount_total_portfolio_amount_ratio"]),
+                adhoc_metric("PAR 60", shared.BI["loan.par_60_amount_total_portfolio_amount_ratio"]),
+                adhoc_metric("PAR 90", shared.BI["loan.par_90_amount_total_portfolio_amount_ratio"]),
             ],
             "adhoc_filters": [ap],
             "y_axis_format": ".1%",
@@ -346,10 +348,10 @@ def create_delinquency_assets(owner, database: Database) -> None:
         ensure_chart("PAR by Product", "dist_bar", lat_ds, {
             "groupby": ["product_name"],
             "metrics": [
-                adhoc_metric("Watch-list", "SUM(watch_list_amount)/NULLIF(SUM(total_portfolio_amount),0)"),
-                adhoc_metric("PAR 30", "SUM(par_30_amount)/NULLIF(SUM(total_portfolio_amount),0)"),
-                adhoc_metric("PAR 60", "SUM(par_60_amount)/NULLIF(SUM(total_portfolio_amount),0)"),
-                adhoc_metric("PAR 90", "SUM(par_90_amount)/NULLIF(SUM(total_portfolio_amount),0)"),
+                adhoc_metric("Watch-list", shared.BI["loan.watch_list_amount_total_portfolio_amount_ratio"]),
+                adhoc_metric("PAR 30", shared.BI["loan.par_30_amount_total_portfolio_amount_ratio"]),
+                adhoc_metric("PAR 60", shared.BI["loan.par_60_amount_total_portfolio_amount_ratio"]),
+                adhoc_metric("PAR 90", shared.BI["loan.par_90_amount_total_portfolio_amount_ratio"]),
             ],
             "color_scheme": "googleCategory10c",
             "adhoc_filters": [ap],
@@ -360,12 +362,12 @@ def create_delinquency_assets(owner, database: Database) -> None:
         ensure_chart("PAR Summary Table", "table", lat_ds, {
             "groupby": ["office_name", "product_name"],
             "metrics": [
-                adhoc_metric("Outstanding Principal ($)", "SUM(total_portfolio_amount)"),
-                adhoc_metric("PAR 30 %",    "(SUM(par_30_amount)*100)/NULLIF(SUM(total_portfolio_amount),0)"),
-                adhoc_metric("PAR 60 %",    "(SUM(par_60_amount)*100)/NULLIF(SUM(total_portfolio_amount),0)"),
-                adhoc_metric("PAR 90 %",    "(SUM(par_90_amount)*100)/NULLIF(SUM(total_portfolio_amount),0)"),
-                adhoc_metric("NPA Loans (#)", "SUM(npa_loan_count)"),
-                adhoc_metric("NPA Ratio %",  "(SUM(npa_amount)*100)/NULLIF(SUM(total_portfolio_amount),0)"),
+                adhoc_metric("Outstanding Principal ($)", shared.BI["loan.total_portfolio_amount"]),
+                adhoc_metric("PAR 30 %",    shared.BI["loan.par_30_amount_total_portfolio_amount_pct"]),
+                adhoc_metric("PAR 60 %",    shared.BI["loan.par_60_amount_total_portfolio_amount_pct"]),
+                adhoc_metric("PAR 90 %",    shared.BI["loan.par_90_amount_total_portfolio_amount_pct"]),
+                adhoc_metric("NPA Loans (#)", shared.BI["loan.npa_loan_count"]),
+                adhoc_metric("NPA Ratio %",  shared.BI["loan.npa_amount_total_portfolio_amount_pct"]),
             ],
             "adhoc_filters": [ap],
             "table_timestamp_format": "%Y-%m-%d",
@@ -399,24 +401,24 @@ def create_portfolio_assets(owner, database: Database) -> None:
         owner, "snapshot_date", PORTFOLIO_COLUMNS,
     )
 
-    npa_ratio_expr = "(SUM(npa_outstanding_amount)*100)/NULLIF(SUM(gross_loan_portfolio),0)"
+    npa_ratio_expr = shared.BI["loan.npa_outstanding_amount_gross_loan_portfolio_pct"]
 
     charts = [
         ensure_chart("Gross Loan Portfolio", "big_number_total", lat_ds, {
-            "metric": adhoc_metric("GLP", "SUM(gross_loan_portfolio)"),
-            "metrics": [adhoc_metric("GLP", "SUM(gross_loan_portfolio)")],
+            "metric": adhoc_metric("GLP", shared.BI["loan.gross_loan_portfolio"]),
+            "metrics": [adhoc_metric("GLP", shared.BI["loan.gross_loan_portfolio"])],
             "number_format": "$,.0f",
             "subheader": "Active principal outstanding",
         }, owner),
         ensure_chart("Active Loans", "big_number_total", lat_ds, {
-            "metric": adhoc_metric("Loans", "SUM(active_loan_count)"),
-            "metrics": [adhoc_metric("Loans", "SUM(active_loan_count)")],
+            "metric": adhoc_metric("Loans", shared.BI["loan.active_loan_count"]),
+            "metrics": [adhoc_metric("Loans", shared.BI["loan.active_loan_count"])],
             "number_format": ",d",
             "subheader": "Active loan accounts",
         }, owner),
         ensure_chart("Active Borrowers", "big_number_total", lat_ds, {
-            "metric": adhoc_metric("Borrowers", "SUM(active_borrower_count)"),
-            "metrics": [adhoc_metric("Borrowers", "SUM(active_borrower_count)")],
+            "metric": adhoc_metric("Borrowers", shared.BI["loan.active_borrower_count"]),
+            "metrics": [adhoc_metric("Borrowers", shared.BI["loan.active_borrower_count"])],
             "number_format": ",d",
             "subheader": "Unique active borrowers",
         }, owner),
@@ -428,11 +430,11 @@ def create_portfolio_assets(owner, database: Database) -> None:
         }, owner),
         ensure_chart("Average Loan Size", "big_number_total", lat_ds, {
             "metric": adhoc_metric(
-                "Avg Loan Size ($)", "SUM(gross_loan_portfolio)/NULLIF(SUM(active_loan_count),0)"
+                "Avg Loan Size ($)", shared.BI["loan.gross_loan_portfolio_active_loan_count_ratio"]
             ),
             "metrics": [
                 adhoc_metric(
-                    "Avg Loan Size ($)", "SUM(gross_loan_portfolio)/NULLIF(SUM(active_loan_count),0)"
+                    "Avg Loan Size ($)", shared.BI["loan.gross_loan_portfolio_active_loan_count_ratio"]
                 )
             ],
             "number_format": "$,.0f",
@@ -442,9 +444,9 @@ def create_portfolio_assets(owner, database: Database) -> None:
             "granularity_sqla": "snapshot_date",
             "time_grain_sqla": "P1D",
             "metrics": [
-                adhoc_metric("Performing", "SUM(performing_outstanding_amount)"),
-                adhoc_metric("At Risk",    "SUM(par_outstanding_amount)"),
-                adhoc_metric("NPA",        "SUM(npa_outstanding_amount)"),
+                adhoc_metric("Performing", shared.BI["loan.performing_outstanding_amount"]),
+                adhoc_metric("At Risk",    shared.BI["loan.par_outstanding_amount"]),
+                adhoc_metric("NPA",        shared.BI["loan.npa_outstanding_amount"]),
             ],
             "row_limit": 5000,
             "y_axis_format": "$,.0f",
@@ -457,9 +459,9 @@ def create_portfolio_assets(owner, database: Database) -> None:
             "granularity_sqla": "snapshot_date",
             "time_grain_sqla": "P1D",
             "metrics": [
-                adhoc_metric("GLP",        "SUM(gross_loan_portfolio)"),
-                adhoc_metric("Performing", "SUM(performing_outstanding_amount)"),
-                adhoc_metric("At Risk",    "SUM(par_outstanding_amount)"),
+                adhoc_metric("GLP",        shared.BI["loan.gross_loan_portfolio"]),
+                adhoc_metric("Performing", shared.BI["loan.performing_outstanding_amount"]),
+                adhoc_metric("At Risk",    shared.BI["loan.par_outstanding_amount"]),
             ],
             "row_limit": 5000,
             "y_axis_format": "$,.0f",
@@ -472,8 +474,8 @@ def create_portfolio_assets(owner, database: Database) -> None:
             "granularity_sqla": "snapshot_date",
             "time_grain_sqla": "P1D",
             "metrics": [
-                adhoc_metric("Borrowers", "SUM(active_borrower_count)"),
-                adhoc_metric("Loans",     "SUM(active_loan_count)"),
+                adhoc_metric("Borrowers", shared.BI["loan.active_borrower_count"]),
+                adhoc_metric("Loans",     shared.BI["loan.active_loan_count"]),
             ],
             "row_limit": 5000,
             "y_axis_format": ",d",
@@ -486,8 +488,8 @@ def create_portfolio_assets(owner, database: Database) -> None:
             "granularity_sqla": "snapshot_date",
             "time_grain_sqla": "P1D",
             "metrics": [
-                adhoc_metric("Disbursed", "SUM(disbursed_amount_on_date)"),
-                adhoc_metric("Collected", "SUM(collected_amount_on_date)"),
+                adhoc_metric("Disbursed", shared.BI["loan.disbursed_amount_on_date"]),
+                adhoc_metric("Collected", shared.BI["loan.collected_amount_on_date"]),
             ],
             "row_limit": 5000,
             "y_axis_format": "$,.0f",
@@ -500,7 +502,7 @@ def create_portfolio_assets(owner, database: Database) -> None:
             "granularity_sqla": "snapshot_date",
             "time_grain_sqla": "P1D",
             "metrics": [
-                adhoc_metric("Net Flow", "SUM(disbursed_amount_on_date) - SUM(collected_amount_on_date)"),
+                adhoc_metric("Net Flow", shared.BI["loan.disbursed_amount_on_date_collected_amount_on_date_difference"]),
             ],
             "row_limit": 5000,
             "y_axis_format": "$,.0f",
@@ -511,9 +513,9 @@ def create_portfolio_assets(owner, database: Database) -> None:
         ensure_chart("Portfolio by Branch", "dist_bar", lat_ds, {
             "groupby": ["office_name"],
             "metrics": [
-                adhoc_metric("GLP", "SUM(gross_loan_portfolio)"),
-                adhoc_metric("At Risk", "SUM(par_outstanding_amount)"),
-                adhoc_metric("NPA", "SUM(npa_outstanding_amount)"),
+                adhoc_metric("GLP", shared.BI["loan.gross_loan_portfolio"]),
+                adhoc_metric("At Risk", shared.BI["loan.par_outstanding_amount"]),
+                adhoc_metric("NPA", shared.BI["loan.npa_outstanding_amount"]),
             ],
             "y_axis_format": "$,.0f",
             "bottom_margin": 100,
@@ -522,9 +524,9 @@ def create_portfolio_assets(owner, database: Database) -> None:
         ensure_chart("Portfolio by Product", "dist_bar", lat_ds, {
             "groupby": ["product_name"],
             "metrics": [
-                adhoc_metric("GLP", "SUM(gross_loan_portfolio)"),
-                adhoc_metric("At Risk", "SUM(par_outstanding_amount)"),
-                adhoc_metric("NPA", "SUM(npa_outstanding_amount)"),
+                adhoc_metric("GLP", shared.BI["loan.gross_loan_portfolio"]),
+                adhoc_metric("At Risk", shared.BI["loan.par_outstanding_amount"]),
+                adhoc_metric("NPA", shared.BI["loan.npa_outstanding_amount"]),
             ],
             "y_axis_format": "$,.0f",
             "bottom_margin": 150,
@@ -532,23 +534,23 @@ def create_portfolio_assets(owner, database: Database) -> None:
         }, owner),
         ensure_chart("Portfolio Concentration by Branch", "pie", lat_ds, {
             "groupby": ["office_name"],
-            "metric": adhoc_metric("GLP", "SUM(gross_loan_portfolio)"),
-            "metrics": [adhoc_metric("GLP", "SUM(gross_loan_portfolio)")],
+            "metric": adhoc_metric("GLP", shared.BI["loan.gross_loan_portfolio"]),
+            "metrics": [adhoc_metric("GLP", shared.BI["loan.gross_loan_portfolio"])],
             "number_format": "$,.0f",
         }, owner),
         ensure_chart("Portfolio Health Summary Table", "table", lat_ds, {
             "groupby": ["office_name", "product_name"],
             "metrics": [
-                adhoc_metric("Outstanding Principal ($)", "SUM(gross_loan_portfolio)"),
-                adhoc_metric("Active Loans (#)",          "SUM(active_loan_count)"),
-                adhoc_metric("Active Borrowers (#)",      "SUM(active_borrower_count)"),
+                adhoc_metric("Outstanding Principal ($)", shared.BI["loan.gross_loan_portfolio"]),
+                adhoc_metric("Active Loans (#)",          shared.BI["loan.active_loan_count"]),
+                adhoc_metric("Active Borrowers (#)",      shared.BI["loan.active_borrower_count"]),
                 adhoc_metric(
-                    "Avg Loan Size ($)", "SUM(gross_loan_portfolio)/NULLIF(SUM(active_loan_count),0)"
+                    "Avg Loan Size ($)", shared.BI["loan.gross_loan_portfolio_active_loan_count_ratio"]
                 ),
-                adhoc_metric("NPA Loans (#)", "SUM(npa_loan_count)"),
+                adhoc_metric("NPA Loans (#)", shared.BI["loan.npa_loan_count"]),
                 adhoc_metric(
                     "NPA Ratio %",
-                    "(SUM(npa_outstanding_amount)*100)/NULLIF(SUM(gross_loan_portfolio),0)",
+                    shared.BI["loan.npa_outstanding_amount_gross_loan_portfolio_pct"],
                 ),
             ],
             "table_timestamp_format": "%Y-%m-%d",
@@ -577,7 +579,7 @@ def create_portfolio_assets(owner, database: Database) -> None:
 
 
 def create_repayment_assets(owner, database: Database) -> None:
-    eff_expr = "SUM(actual_collected_amount)/NULLIF(SUM(contractually_due_amount),0)"
+    eff_expr = shared.BI["loan.actual_collected_amount_contractually_due_amount_ratio"]
 
     all_ds = ensure_dataset(
         database, "repayment_behavior_secure_all_dates",
@@ -598,20 +600,20 @@ def create_repayment_assets(owner, database: Database) -> None:
             "subheader": "% of due amount collected (principal + interest + fees + penalties)",
         }, owner),
         ensure_chart("Collected Amount KPI", "big_number_total", lat_ds, {
-            "metric": adhoc_metric("Collected", "SUM(actual_collected_amount)"),
-            "metrics": [adhoc_metric("Collected", "SUM(actual_collected_amount)")],
+            "metric": adhoc_metric("Collected", shared.BI["loan.actual_collected_amount"]),
+            "metrics": [adhoc_metric("Collected", shared.BI["loan.actual_collected_amount"])],
             "number_format": "$,.0f",
             "subheader": "Total cash collected (principal + interest + fees + penalties)",
         }, owner),
         ensure_chart("Repayment Transactions KPI", "big_number_total", lat_ds, {
-            "metric": adhoc_metric("Txns", "SUM(repayment_transaction_count)"),
-            "metrics": [adhoc_metric("Txns", "SUM(repayment_transaction_count)")],
+            "metric": adhoc_metric("Txns", shared.BI["loan.repayment_transaction_count"]),
+            "metrics": [adhoc_metric("Txns", shared.BI["loan.repayment_transaction_count"])],
             "number_format": ",d",
             "subheader": "Total payment events (one borrower can have multiple)",
         }, owner),
         ensure_chart("Repaying Borrowers KPI", "big_number_total", lat_ds, {
-            "metric": adhoc_metric("Borrowers", "COUNT(DISTINCT client_hash)"),
-            "metrics": [adhoc_metric("Borrowers", "COUNT(DISTINCT client_hash)")],
+            "metric": adhoc_metric("Borrowers", shared.BI["loan.client_hash_distinct"]),
+            "metrics": [adhoc_metric("Borrowers", shared.BI["loan.client_hash_distinct"])],
             "number_format": ",d",
             "subheader": "Unique clients who made a payment (not loan count)",
         }, owner),
@@ -619,8 +621,8 @@ def create_repayment_assets(owner, database: Database) -> None:
             "granularity_sqla": "reporting_date",
             "time_grain_sqla": "P1D",
             "metrics": [
-                adhoc_metric("Collected", "SUM(actual_collected_amount)"),
-                adhoc_metric("Due",       "SUM(contractually_due_amount)"),
+                adhoc_metric("Collected", shared.BI["loan.actual_collected_amount"]),
+                adhoc_metric("Due",       shared.BI["loan.contractually_due_amount"]),
             ],
             "row_limit": 5000,
             "y_axis_format": "$,.0f",
@@ -642,10 +644,10 @@ def create_repayment_assets(owner, database: Database) -> None:
             "granularity_sqla": "reporting_date",
             "time_grain_sqla": "P1D",
             "metrics": [
-                adhoc_metric("Principal", "SUM(principal_collected)"),
-                adhoc_metric("Interest",  "SUM(interest_collected)"),
-                adhoc_metric("Fees",      "SUM(fee_collected)"),
-                adhoc_metric("Penalties", "SUM(penalty_collected)"),
+                adhoc_metric("Principal", shared.BI["loan.principal_collected"]),
+                adhoc_metric("Interest",  shared.BI["loan.interest_collected"]),
+                adhoc_metric("Fees",      shared.BI["loan.fee_collected"]),
+                adhoc_metric("Penalties", shared.BI["loan.penalty_collected"]),
             ],
             "row_limit": 5000,
             "y_axis_format": "$,.0f",
@@ -655,15 +657,15 @@ def create_repayment_assets(owner, database: Database) -> None:
         }, owner),
         ensure_chart("Collection Mix", "pie", lat_ds, {
             "groupby": ["office_name"],
-            "metric": adhoc_metric("Collected", "SUM(actual_collected_amount)"),
-            "metrics": [adhoc_metric("Collected", "SUM(actual_collected_amount)")],
+            "metric": adhoc_metric("Collected", shared.BI["loan.actual_collected_amount"]),
+            "metrics": [adhoc_metric("Collected", shared.BI["loan.actual_collected_amount"])],
             "number_format": "$,.0f",
         }, owner),
         ensure_chart("Collected Amount by Branch", "dist_bar", lat_ds, {
             "groupby": ["office_name"],
             "metrics": [
-                adhoc_metric("Collected", "SUM(actual_collected_amount)"),
-                adhoc_metric("Due",       "SUM(contractually_due_amount)"),
+                adhoc_metric("Collected", shared.BI["loan.actual_collected_amount"]),
+                adhoc_metric("Due",       shared.BI["loan.contractually_due_amount"]),
             ],
             "y_axis_format": "$,.0f",
             "bottom_margin": 100,
@@ -672,8 +674,8 @@ def create_repayment_assets(owner, database: Database) -> None:
         ensure_chart("Collected Amount by Product", "dist_bar", lat_ds, {
             "groupby": ["product_name"],
             "metrics": [
-                adhoc_metric("Collected", "SUM(actual_collected_amount)"),
-                adhoc_metric("Due",       "SUM(contractually_due_amount)"),
+                adhoc_metric("Collected", shared.BI["loan.actual_collected_amount"]),
+                adhoc_metric("Due",       shared.BI["loan.contractually_due_amount"]),
             ],
             "y_axis_format": "$,.0f",
             "bottom_margin": 150,
@@ -683,9 +685,9 @@ def create_repayment_assets(owner, database: Database) -> None:
             "granularity_sqla": "reporting_date",
             "time_grain_sqla": "P1D",
             "metrics": [
-                adhoc_metric("Early",   "SUM(early_payment_count)"),
-                adhoc_metric("On Time", "SUM(on_time_payment_count)"),
-                adhoc_metric("Late",    "SUM(late_payment_count)"),
+                adhoc_metric("Early",   shared.BI["loan.early_payment_count"]),
+                adhoc_metric("On Time", shared.BI["loan.on_time_payment_count"]),
+                adhoc_metric("Late",    shared.BI["loan.late_payment_count"]),
             ],
             "row_limit": 5000,
             "y_axis_format": ",d",
@@ -696,9 +698,9 @@ def create_repayment_assets(owner, database: Database) -> None:
             "granularity_sqla": "reporting_date",
             "time_grain_sqla": "P1D",
             "metrics": [
-                adhoc_metric("Waived",     "SUM(waived_amount)"),
-                adhoc_metric("Paid Late",  "SUM(paid_late_amount)"),
-                adhoc_metric("Paid Early", "SUM(paid_in_advance_amount)"),
+                adhoc_metric("Waived",     shared.BI["loan.waived_amount"]),
+                adhoc_metric("Paid Late",  shared.BI["loan.paid_late_amount"]),
+                adhoc_metric("Paid Early", shared.BI["loan.paid_in_advance_amount"]),
             ],
             "row_limit": 5000,
             "y_axis_format": "$,.0f",
@@ -733,18 +735,18 @@ def create_repayment_assets(owner, database: Database) -> None:
         ensure_chart("Repayment Summary Table", "table", lat_ds, {
             "groupby": ["office_name", "product_name"],
             "metrics": [
-                adhoc_metric("Collected ($)",       "SUM(actual_collected_amount)"),
-                adhoc_metric("Due ($)",              "SUM(contractually_due_amount)"),
+                adhoc_metric("Collected ($)",       shared.BI["loan.actual_collected_amount"]),
+                adhoc_metric("Due ($)",              shared.BI["loan.contractually_due_amount"]),
                 adhoc_metric("Efficiency %",         f"ROUND(({eff_expr})*100, 2)"),
-                adhoc_metric("Principal ($)",        "SUM(principal_collected)"),
-                adhoc_metric("Interest ($)",         "SUM(interest_collected)"),
-                adhoc_metric("Waived ($)",           "SUM(waived_amount)"),
-                adhoc_metric("Penalty Charged ($)",  "SUM(overdue_penalty_charged)"),
-                adhoc_metric("Restructured (#)",     "SUM(restructured_installment_count)"),
-                adhoc_metric("Late Count (#)",       "SUM(late_payment_count)"),
-                adhoc_metric("On-Time Count (#)",    "SUM(on_time_payment_count)"),
-                adhoc_metric("Recovery ($)",         "SUM(recovery_repayment_amount)"),
-                adhoc_metric("Txns (#)",             "SUM(repayment_transaction_count)"),
+                adhoc_metric("Principal ($)",        shared.BI["loan.principal_collected"]),
+                adhoc_metric("Interest ($)",         shared.BI["loan.interest_collected"]),
+                adhoc_metric("Waived ($)",           shared.BI["loan.waived_amount"]),
+                adhoc_metric("Penalty Charged ($)",  shared.BI["loan.overdue_penalty_charged"]),
+                adhoc_metric("Restructured (#)",     shared.BI["loan.restructured_installment_count"]),
+                adhoc_metric("Late Count (#)",       shared.BI["loan.late_payment_count"]),
+                adhoc_metric("On-Time Count (#)",    shared.BI["loan.on_time_payment_count"]),
+                adhoc_metric("Recovery ($)",         shared.BI["loan.recovery_repayment_amount"]),
+                adhoc_metric("Txns (#)",             shared.BI["loan.repayment_transaction_count"]),
             ],
             "table_timestamp_format": "%Y-%m-%d",
         }, owner),

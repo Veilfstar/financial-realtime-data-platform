@@ -29,7 +29,7 @@ def main():
     loan = {"Authorization": f"Bearer {env['LOAN_METRIC_TOKEN']}"}
     args = {"start": "2024-01-02", "end": "2024-01-04"}
     for metric_id in ("card.settled_count", "card.authorization_count"):
-        response = client.get(f"/v1/metrics/{metric_id}", params=args, headers=card)
+        response = client.get(f"/v1/metrics/{metric_id}", params={**args, "allow_provisional": "true"}, headers=card)
         response.raise_for_status()
         result = response.json()
         if len(result["points"]) != 3:
@@ -46,7 +46,7 @@ def main():
                 (point["business_date"], point["value"]) for point in result["points"]
             ]:
                 raise AssertionError("Doris/API authorization counts differ from Delta")
-    result = client.get("/v1/metrics/loan.par_30_ratio", params=args, headers=card)
+    result = client.get("/v1/metrics/loan.par_30_ratio", params={**args, "allow_provisional": "true"}, headers=card)
     if result.status_code != 403:
         raise AssertionError("Card analyst saw a loan metric")
     result = client.get("/v1/metrics/card.authorization_count", params=args, headers=loan)

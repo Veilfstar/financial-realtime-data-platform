@@ -8,3 +8,7 @@ httpx>=0.28        # ml/tools/replay_scoring.py (Layer 2 replay against the Scor
 psycopg[binary]>=3.2
 dbt-core==1.11.16  # gold layer (pipelines/dbt/) by hand, through the Spark Thrift Server
 dbt-spark[PyHive]==1.11.0
+
+PyJWT[crypto]>=2.10,<3
+redis>=5,<7
+psycopg-pool>=3.2,<4

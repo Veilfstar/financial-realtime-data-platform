@@ -102,3 +102,26 @@ Gold 重试后 dbt 37 项全部通过，质量门禁发布成功。Dataset 自�
 |---|---|---|
 | 生产数据 | 预检阻塞 | 当前环境未配置 `ACCEPTANCE_TRINO_HOST`、`ACCEPTANCE_TRINO_USER`、`ACCEPTANCE_TRINO_TOKEN`，也未找到数据方批准的独立汇总基准。`check-production` 的参数预检拒绝缺少 `--expected` 的命令，未连接生产。生产只读源或获批脱敏快照及独立汇总基准到位后再执行。 |
 | 共享 Docker 连续运行 | 未通过 | 北京时间 20:00:06 巡检成功，20:04:29 Docker 虚拟机重复出现 `loop1` 读取 I/O 错误。相同设备和扇区在当天重启前已有读错误。Docker API 随后返回 500，20:10–20:11 的 Airflow、Flink、Grafana、Superset 本机探测均超时。故障已打断连续可用性，现有区间无法用于声称完整的调度成功率。见 `schedules-stability-docker-io.log`、`schedules-stability-http.log`。 |
+
+## 增量优化验收
+
+本轮使用合成样本和独立临时容器，未切换常驻环境。
+
+| 检查 | 实测结果 |
+| --- | --- |
+| Spark 与 Delta | 两个批次再补跑首批，12 行、12 个事件 ID、3 个业务日，净额 150,000 VND。见 tests/smoke_clearing_delta.py。 |
+| 信贷副本 | 三个样本集市两次提交后共 3 行，历史记录 2 条。见 tests/smoke_loan_delta.py。 |
+| PostgreSQL | 5 个逻辑库各自可连接，Airflow 用户跨库访问 DataHub 被拒绝。 |
+| 控制服务 | 14 次连接申请复用一条数据库连接，未认证请求和只读写入被拒绝。见 tests/smoke_control_pool.py。 |
+| Airflow 2.10.5 | 解析 24 个 DAG，检查 10 个任务清单，无导入错误。未执行全部 DAG。 |
+| 本地回归 | 95 项测试通过，包含 Superset 单元测试。标准和精简 Compose 配置均可解析。 |
+| Doris 4.1.3 | 临时实例拒绝 deltalake 和 delta_lake 目录类型。HMS 目录可创建，无项目 Gold 目录可供现场比对。历史查询兼容性尚未通过。 |
+
+以上记录不代表已迁移现有数据卷、完成跨表物理原子提交或通过连续运行压测。
+
+### 分批验证补充
+
+- 独立 Spark 容器中使用 Silver、Gold 两张测试表验证固定快照。源表新增一行后旧清单读取结果不变，冲突的重试被拒绝。未对全部十二张表做一次联合实跑。
+- 临时 PostgreSQL 验证清单提交前不可见、回滚保留旧入口、第二次成功发布后可以指定旧版本查询。Airflow 开启物理快照时解析 24 个 DAG，Gold DAG 有 10 个任务。
+- 三张信贷最新日 SQL 在临时 PostgreSQL 执行，使用合成数据及模拟用户范围。最新日逾期清零时读取新日期，排除未来数据及不可见机构，空用户名返回零行。未刷新运行中的 Superset。
+- 已归档 90 个历史及可选文件，原始源码仍保留。全栈持续验收预检有 23 个服务缺失或不健康，未进入计时阶段。

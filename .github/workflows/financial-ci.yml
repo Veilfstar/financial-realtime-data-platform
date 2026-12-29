@@ -16,11 +16,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r requirements.txt pytest pg8000==1.31.6
+      - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q tests
+      - run: python -m pytest -q extensions/loan-analytics/tests/unit/superset
       - run: python -m compileall -q generator infra pipelines services platform_control
       - run: python infra/make_env.py
       - run: python infra/prepare_loans.py
+      - run: python infra/compact_metadata.py
+      - run: docker compose -f infra/compose.compact.generated.yaml -f infra/compose.extensions.yaml -f infra/compose.loans.yaml --profile '*' config --quiet
       - run: docker compose -f infra/docker-compose.yaml -f infra/compose.extensions.yaml -f infra/compose.loans.yaml --profile '*' config --quiet
       - run: docker compose -f extensions/loan-analytics/compose.yaml -f extensions/loan-analytics/compose.integration.yaml --profile '*' config --quiet
       - run: dbt parse --project-dir pipelines/dbt --profiles-dir pipelines/dbt

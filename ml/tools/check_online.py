@@ -1,8 +1,7 @@
-"""After materialization: the cards active on `ds` must be in Redis with exactly the stats DP3 wrote for them.
+"""Validate Redis features against the exact DP3 snapshot served by Feast.
 
-Reads a sample of the offline rows of ds (event_timestamp = ds + 1, the night after the activity) with deltalake,
-then the same cards from the online store through Feast; a missing card, or a different value for a card with no
-newer offline row, fails the task.
+Backfills may encounter newer materialized rows. Require a matching offline
+row at that timestamp, and reject timestamps older than the requested day.
 
 Usage: python ml/tools/check_online.py --repo ml/feature_repo --ds 2026-10-15 [--sample 200]
 """
@@ -11,35 +10,59 @@ import datetime as dt
 import os
 
 import pyarrow.compute as pc
-from deltalake import DeltaTable
-from feast import FeatureStore
+import pandas as pd
 
 FEATURES = ["txn_count_30d", "dispute_count_180d", "avg_amount_90d"]
 
 
+def check_sample(data, store, day, sample):
+    if sample < 1:
+        raise ValueError("sample must be positive")
+    timestamp = pc.field("event_timestamp")
+    cards = data.to_table(columns=["card_id"], filter=timestamp == day).column("card_id").to_pandas()
+    if cards.empty or cards.isna().any() or cards.duplicated().any():
+        raise ValueError(f"Empty or invalid DP3 card set at {day}")
+    selected = cards.sample(min(sample, len(cards)), random_state=1).tolist()
+    online = store.get_online_features(
+        features=[f"card_txn_stats_daily:{f}" for f in FEATURES],
+        entity_rows=[{"card_id": c} for c in selected]
+    ).to_df(include_event_timestamps=True).set_index("card_id")
+    if not online.index.is_unique or set(online.index) != set(selected):
+        raise ValueError("Missing, duplicate or unexpected online cards")
+    times = online[[f"{f}__ts" for f in FEATURES]]
+    if times.isna().any().any() or times.nunique(axis=1).ne(1).any():
+        raise ValueError("Missing or inconsistent Feast event timestamps")
+    # Feast returns epoch seconds. DP3 stores UTC wall time as Spark timestamp_ntz.
+    served = pd.to_datetime(times.iloc[:, 0], unit="s", utc=True).dt.tz_localize(None)
+    stale = int((served < day).sum())
+    if stale:
+        raise ValueError(f"{stale} stale cards for DP3 snapshot {day}")
+    offline = data.to_table(
+        columns=["card_id", "event_timestamp", *FEATURES],
+        filter=pc.field("card_id").isin(selected) & timestamp.isin([t.to_pydatetime() for t in served.drop_duplicates()])
+    ).to_pandas()
+    expected = online[[]].assign(event_timestamp=served).reset_index().merge(
+        offline, on=["card_id", "event_timestamp"], how="left", validate="one_to_one", indicator=True
+    ).set_index("card_id")
+    if expected["_merge"].ne("both").any():
+        raise ValueError("No DP3 row at the timestamp served by Feast")
+    actual = online.loc[expected.index, FEATURES].astype(float).round(6)
+    reference = expected[FEATURES].astype(float).round(6)
+    mismatch = ~(actual.eq(reference) | (actual.isna() & reference.isna()))
+    if mismatch.any().any():
+        raise ValueError(f"Online feature mismatch counts: {mismatch.sum().to_dict()}")
+    print({"dp3_snapshot": str(day), "verified_cards": len(selected), "newer_verified": int((served > day).sum())})
+
+
 def main(repo: str, ds: str, sample: int) -> None:
-    """Compare a sample of offline rows of ds with what Redis returns for the same cards."""
+    from deltalake import DeltaTable
+    from feast import FeatureStore
+
     day = dt.datetime.fromisoformat(ds) + dt.timedelta(days=1)
     opts = {"AWS_ENDPOINT_URL": "http://lakehouse-s3:8333", "AWS_REGION": "us-east-1", "AWS_ALLOW_HTTP": "true",
             "AWS_ACCESS_KEY_ID": os.environ["AWS_ACCESS_KEY_ID"], "AWS_SECRET_ACCESS_KEY": os.environ["AWS_SECRET_ACCESS_KEY"]}
     data = DeltaTable("s3://lakehouse/gold/feat_card_txn_stats_daily", storage_options=opts).to_pyarrow_dataset()
-    rows = data.to_table(columns=["card_id", *FEATURES], filter=pc.field("event_timestamp") == day).to_pandas()
-    assert len(rows), f"no offline rows for {ds}: DP3 did not write the day"
-    rows = rows.sample(min(sample, len(rows)), random_state=1).set_index("card_id")
-    online = FeatureStore(repo_path=repo).get_online_features(
-        features=[f"card_txn_stats_daily:{f}" for f in FEATURES],
-        entity_rows=[{"card_id": c} for c in rows.index]).to_df().set_index("card_id")
-    missing = online[FEATURES[0]].isna().sum()
-    diff = ((online[FEATURES].round(6) != rows[FEATURES].round(6)) & rows[FEATURES].notna()).any(axis=1)
-    # A card active again after ds may already hold that newer row online (backfills): only cards without a newer
-    # offline row must match exactly.
-    newer = set(data.to_table(columns=["card_id"], filter=(pc.field("event_timestamp") > day)
-                              & pc.field("card_id").isin(list(rows.index))).column("card_id").to_pylist())
-    stale = int((diff & ~rows.index.isin(newer)).sum())
-    print(f"{len(rows)} cards active on {ds}: {missing} missing online, {int(diff.sum())} with other values "
-          f"({len(newer)} have a newer day), {stale} stale")
-    assert missing == 0, f"{missing} of {len(rows)} cards missing from the online store"
-    assert stale == 0, f"{stale} of {len(rows)} cards hold values that differ from DP3's row of {ds}"
+    check_sample(data, FeatureStore(repo_path=repo), day, sample)
 
 
 if __name__ == "__main__":

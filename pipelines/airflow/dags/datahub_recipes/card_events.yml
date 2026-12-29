@@ -7,7 +7,7 @@ source:
     target_platform: hive
     include_column_lineage: true
     node_name_pattern:
-      allow: [".*fact_authorization.*", ".*stg_authorizations.*", ".*stg_app_events.*", ".*authorization_reconciliation.*", ".*bridge_authorization_transaction.*"]
+      allow: [".*fact_authorization.*", ".*stg_authorizations.*", ".*stg_app_events.*", ".*authorization_reconciliation.*", ".*bridge_authorization_transaction.*", ".*settlement_review.*"]
 sink:
   type: datahub-rest
   config:

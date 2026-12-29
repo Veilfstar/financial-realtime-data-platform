@@ -1,0 +1,11 @@
+{
+  "card.settled_count": "d0acd24b09d000f9e0ab8c9843d17f0056a7189c257e58f67bcc3017ce34d5f8",
+  "card.settled_amount": "19b6850cb8239094f3c6b0faaf09fbe6de7681f5e8f4cff3041cb00d4edf68d9",
+  "card.authorization_count": "114d951bcdc96c1d5a3df65dde77ec51e03715843a91b5fe44b5ec42f4741fd3",
+  "card.authorization_amount": "64e3a293fb3f8d8520e61392912c1d8e66fd07591744a4541afbe0df4963c220",
+  "card.strategy_step_up_rate": "9af5edd3b8e6ce822379463ec6f442d479014b549cb772d296f93b43fc8a43c4",
+  "card.strategy_decline_rate": "59b4536ebae2d44c77b960cba2d449b6cd38bd4b942ec07dd60f84d8fe6b4544",
+  "card.mature_fraud_rate": "d2f0d25b43d0948db2cc13836ad7d146ac96eb46adc9743a83e824b0aee34a8d",
+  "loan.npa_ratio": "ff3aeea47fc6540c92b5c1feac85f2df05046425c6887c13648e83e345bb792e",
+  "loan.collection_efficiency_ratio": "6cdbb88984f20d501165084b3efa2a092e5abb310e072b75221c44f30fc2dea5"
+}

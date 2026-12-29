@@ -14,28 +14,25 @@
 -- limitations under the License.
 
 {% set username = (current_username() or '') | replace("'", "''") %}
-select *
-from analytics.mart_delinquency_par m
-where (m.source_id, m.snapshot_date) in (
-    select
-        d.source_id,
-        coalesce(max(d.snapshot_date) filter (where d.has_par), max(d.snapshot_date))
-    from (
-        select source_id, snapshot_date, sum(par_30_amount) > 0 as has_par
-        from analytics.mart_delinquency_par
-        group by source_id, snapshot_date
-    ) d
-    group by d.source_id
-)
-and (
-    '{{ username }}' != ''
+with visible as (
+    select *
+    from analytics.mart_delinquency_par m
+    where snapshot_date <= current_date
+      and '{{ username }}' != ''
     and (
         meta.is_admin_user('{{ username }}')
         or exists (
-            select 1
-            from meta.user_scope('{{ username }}') scope
-            where scope.source_id = m.source_id
+                select 1
+                from meta.user_scope('{{ username }}') scope
+                where scope.source_id = m.source_id
               and (scope.office_id is null or scope.office_id = m.office_id)
         )
     )
+)
+select *
+from visible
+where (tenant_id, source_id, snapshot_date) in (
+    select tenant_id, source_id, max(snapshot_date)
+    from visible
+    group by tenant_id, source_id
 )

@@ -4,12 +4,12 @@ import json
 import os
 from contextlib import closing
 from datetime import date, datetime
-from itertools import zip_longest
 from urllib.request import urlopen
 
 from airflow import DAG
 from airflow.decorators import task
 
+from authorization_checks import compare_authorizations, partitions_ready
 from common import DAY, DEFAULT_ARGS, GOLD, RELEASE_TAG
 from doris_dimensions import DIMENSIONS, sync_dimensions
 from physical_lineage import publish_upstreams
@@ -57,7 +57,12 @@ with DAG("realtime_warehouse_health", schedule="*/10 * * * *", **OPTIONS) as hea
     @task
     def health():
         jobs = {item["name"].split()[0]: item for item in flink("jobs/overview")["jobs"] if item["state"] == "RUNNING"}
-        for name in REQUIRED_FLINK_JOBS:
+        required = REQUIRED_FLINK_JOBS
+        if "platform_landing" in jobs:
+            if set(required[:5]).intersection(jobs):
+                raise RuntimeError("Concurrent landing topologies")
+            required = ("platform_landing", *required[5:])
+        for name in required:
             if name not in jobs:
                 raise RuntimeError(f"Required Flink job is missing: {name}")
             report = flink(f"jobs/{jobs[name]['jid']}/checkpoints")
@@ -87,7 +92,7 @@ with DAG("realtime_warehouse_health", schedule="*/10 * * * *", **OPTIONS) as hea
                               "Standardized card platform output with source Kafka coordinates.")
             publish_upstreams("doris", f"financial_rt.{target}", [("kafka", topic)],
                               f"Realtime serving table fed by Doris Routine Load {name}.")
-        print({"flink_jobs_checked": REQUIRED_FLINK_JOBS, "doris_loads_checked": len(mappings)})
+        print({"flink_jobs_checked": required, "doris_loads_checked": len(mappings)})
     health()
 
 
@@ -97,12 +102,7 @@ with DAG("reconcile_realtime_daily", schedule="0 2 * * *", **OPTIONS) as compare
         day = date.fromisoformat(day)
         with (closing(trino_lake()) as lake, closing(lake.cursor()) as lake_rows,
               closing(doris()) as replica, replica.cursor() as replica_rows):
-            lake_rows.execute("SELECT 1 FROM delta.gold.fact_authorization WHERE business_date = ? LIMIT 1", [day])
-            replica_rows.execute("SELECT 1 FROM financial_rt.dwd_card_auth_detail WHERE business_date = %s LIMIT 1", (day,))
-            present_in_delta = lake_rows.fetchone() is not None
-            present_in_doris = replica_rows.fetchone() is not None
-        print({"business_date": day.isoformat(), "delta_has_rows": present_in_delta, "doris_has_rows": present_in_doris})
-        return present_in_delta and present_in_doris
+            return partitions_ready(lake_rows, replica_rows, day)
 
     @task
     def compare(day):
@@ -110,21 +110,6 @@ with DAG("reconcile_realtime_daily", schedule="0 2 * * *", **OPTIONS) as compare
         day = date.fromisoformat(day)
         with (closing(trino_lake()) as lake, closing(lake.cursor()) as lake_rows, closing(doris()) as replica,
               replica.cursor(pymysql.cursors.SSCursor) as replica_rows):
-            lake_rows.execute("""
-                SELECT auth_id, amount_vnd, channel FROM delta.gold.fact_authorization
-                WHERE business_date = CAST(? AS DATE) ORDER BY auth_id
-            """, [day])
-            replica_rows.execute("""
-                SELECT auth_id, amount_vnd, channel FROM financial_rt.dwd_card_auth_detail
-                WHERE business_date = %s ORDER BY auth_id
-            """, (day,))
-            count, amount = 0, 0
-            for left, right in zip_longest(lake_rows, replica_rows):
-                if left is None or right is None or tuple(left) != tuple(right):
-                    raise RuntimeError(f"Delta vs Doris mismatch on {day} after {count} matched authorizations")
-                count += 1
-                amount += left[1]
+            count, amount = compare_authorizations(lake_rows, replica_rows, day)
             print({"business_date": day.isoformat(), "matched_rows": count, "matched_amount_vnd": amount})
-            if not count:
-                raise RuntimeError(f"No authorization evidence for {day}")
     wait_for_authorizations(DAY) >> compare(DAY)
