@@ -1,6 +1,7 @@
 """Observe the running stack without starting, stopping or reconfiguring services."""
 import argparse
 import json
+import math
 import subprocess
 import time
 from urllib.parse import urlencode
@@ -35,27 +36,44 @@ def inventory(project="fraud"):
 
 
 def series(query, label):
-    rows = get(19090, "api/v1/query?" + urlencode({"query": query}))["data"]["result"]
-    now = time.time()
-    return {item["metric"][label]: float(item["value"][1]) for item in rows
-            if now - float(item["value"][0]) <= 90}
+    # An instant query returns evaluation time. Check scrape time inside PromQL.
+    selector = query.replace("{", '{job="native",', 1) if "{" in query else query + '{job="native"}'
+    fresh = f"{selector} and (time() - timestamp({selector}) <= 90)"
+    response = get(19090, "api/v1/query?" + urlencode({"query": fresh}))
+    if response.get("warnings"):
+        raise RuntimeError(f"Prometheus warnings for {query}: {response['warnings']}")
+    result = {}
+    for item in response["data"]["result"]:
+        name = item["metric"].get(label)
+        value = float(item["value"][1])
+        if not name or name in result or not math.isfinite(value):
+            raise RuntimeError(f"Invalid or duplicate {label}={name} for {query}")
+        result[name] = value
+    return result
+
+
+def require_running(expected, values, description):
+    failed = sorted(k for k in expected if values.get(k) != 1)
+    if failed:
+        raise RuntimeError(f"{description}: {', '.join(failed)}")
 
 
 def telemetry():
     checks = series("financial_collector_success", "component")
-    if any(checks.get(k) != 1 for k in COMPONENTS):
-        raise RuntimeError("Missing or failed native collectors")
-    running = series("financial_flink_running", "job")
+    require_running(COMPONENTS, checks, "Missing or failed native collectors")
+    # Prometheus reserves job for the scrape target and renames the exporter label.
+    running = series("financial_flink_running", "exported_job")
     compact = "platform_landing" in running
     if compact and LANDINGS.intersection(running):
         raise RuntimeError("Duplicate Flink landing topologies")
     expected = FLOWS | ({"platform_landing"} if compact else LANDINGS)
-    completed = series('financial_flink_checkpoint{kind="completed"}', "job")
-    if any(running.get(k) != 1 or not completed.get(k, 0) > 0 for k in expected):
-        raise RuntimeError("Missing Flink jobs or checkpoints")
-    loads = series("financial_doris_load_running", "job")
-    if any(loads.get(k) != 1 for k in LOADS):
-        raise RuntimeError("Missing or paused Doris Routine Load")
+    require_running(expected, running, "Missing Flink jobs")
+    completed = series('financial_flink_checkpoint{kind="completed"}', "exported_job")
+    missing = sorted(k for k in expected if completed.get(k, 0) <= 0)
+    if missing:
+        raise RuntimeError("Missing Flink checkpoints: " + ", ".join(missing))
+    loads = series("financial_doris_load_running", "exported_job")
+    require_running(LOADS, loads, "Missing or paused Doris Routine Load")
     return {k: completed[k] for k in expected}
 
 
@@ -90,9 +108,16 @@ def sample(baseline):
     return {"services": identifiers, "checkpoints": completed}
 
 
-def check_progress(initial, latest):
-    if latest.keys() != initial.keys() or any(latest[k] <= initial[k] for k in initial):
-        raise RuntimeError("Flink checkpoint counters did not advance")
+def check_progress(initial, latest, last_change=None, now=None):
+    stalled = initial.keys() ^ latest.keys()
+    for job in initial.keys() & latest.keys():
+        if latest[job] > initial[job]:
+            if last_change is not None:
+                last_change[job] = now
+        elif last_change is None or now - last_change[job] >= 180:
+            stalled.add(job)
+    if stalled:
+        raise RuntimeError("Flink checkpoint counters did not advance: " + ", ".join(sorted(stalled)))
 
 
 def main():
@@ -116,12 +141,9 @@ def main():
                 if baseline is None:
                     started = time.monotonic()
                     deadline = started + args.minutes * 60
-                    initial = current["checkpoints"]
-                    progress_due = started + 180
-                if time.monotonic() >= progress_due:
-                    check_progress(initial, current["checkpoints"])
-                    initial = current["checkpoints"]
-                    progress_due = time.monotonic() + 180
+                    last_change = dict.fromkeys(current["checkpoints"], started)
+                else:
+                    check_progress(baseline["checkpoints"], current["checkpoints"], last_change, time.monotonic())
                 baseline = current
             except Exception as exc:
                 record.update(ok=False, reason=str(exc))

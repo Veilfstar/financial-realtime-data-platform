@@ -315,4 +315,6 @@ Silver、Gold、DP3 在启用控制发布时于质量检查前冻结 Delta 版�
 3. 使用带控制 API 读权限的请求调用 GET /snapshots/2026-01-01。将返回的同一份清单交给 pipelines/spark/stage_release.py 的 read_snapshot，例如 read_snapshot(spark, manifest, "gold.fact_transaction")。指定 release_id 可回读旧版。清单只提供对象路径，读取数据仍需相应存储权限。快照包含客户数据，应限制存储访问。直接查询原始工作表仍可能看到未发布的写入。
 4. BI_VERIFY_REGISTRY=true 时，Airflow 在触发 Superset 刷新之前先核对相应域的 API 定义哈希。需部署新生成的 card_metrics_generated.py 和同目录 JSON，并保证调度器有可用的指标令牌。直接手动执行 Superset 脚本不会经过该检查。只有重新生成并重新部署后才会切换看板公式。
 5. 用 python infra/soak_financial.py --minutes 60 只读检查两个 Compose 项目。检查容器身份及启动时间、Superset、Grafana、服务接口、原生监控、Flink 检查点推进和五个 Doris 加载任务。任一异常立即退出，日志写入 data/validation/soak-*.jsonl。预检失败不能算完成一小时验收。
+
+   排查监控失败时，在 Prometheus 查询 `financial_flink_running{job="native"}` 和 `financial_doris_load_running{job="native"}`，按 `exported_job` 核对报错中的任务名。脚本使用 `timestamp()` 排除抓取时间超过 90 秒的样本，拒绝重复任务和非有限值。每个 Flink 任务独立计时，连续 180 秒未观察到完成次数增加时验收失败。
 6. 用 python infra/archive_optional.py 从当前 Git 提交归档 Agent、Kubernetes、Terraform 和 Jenkins 文件，保存 ZIP 和校验值到 data/archive。此操作不删除工作树源码，也不会包含未提交修改。
